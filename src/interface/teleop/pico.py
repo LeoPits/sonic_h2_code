@@ -946,6 +946,14 @@ class PicoReader:
                 else:
                     sample["body_poses_np"] = np.asarray(xrt.get_body_joints_pose())
                     sample["headset_pose"] = np.asarray(xrt.get_headset_pose(), dtype=np.float64)
+                    # Sources with precise live controllers (Quest via CloudXR) drive the
+                    # three-point wrists/head from controllers + headset; the body skeleton
+                    # still drives POSE mode.
+                    if getattr(xrt, "controller_3pt", False) and xrt.controllers_valid():
+                        poses = xrt.get_vr_3pt_poses()
+                        sample["vr_3pt_pose_raw"] = _process_xrt_3pt_pose(
+                            poses[0], poses[1], poses[2]
+                        )
                 with self._lock:
                     self._latest = sample
                 now = time.time()
@@ -1915,9 +1923,11 @@ class PlannerStreamer:
         self.speed_scale = float(speed_scale)
         self.max_speed = float(max_speed)
         # Current locomotion mode, default IDLE
-        self.mode = LocomotionMode.IDLE
+        self.mode = LocomotionMode.SLOW_WALK  # stick walks right after start; A+B / X+Y change style
         self.prev_ab = False
         self.prev_xy = False
+        self.ab_clean = False
+        self.xy_clean = False
         # Persistent facing buffer (unit vector on XY plane)
         self.yaw_accumulator = YawAccumulator()
         self.last_send = time.time()
@@ -1958,6 +1968,32 @@ class PlannerStreamer:
             )
             self.three_point.reset_with_default_q()
 
+    def update_gait_mode(self, a_pressed, b_pressed, x_pressed, y_pressed) -> None:
+        """A+B => next gait, X+Y => previous gait.
+
+        Applied on RELEASE and only if the other pair was never pressed meanwhile, so the
+        A+B+X+Y start/stop combo does not also step the gait (A+B and X+Y would fire
+        together and cancel out, e.g. back to IDLE).
+        """
+        ab_now = bool(a_pressed) and bool(b_pressed)
+        xy_now = bool(x_pressed) and bool(y_pressed)
+        if ab_now and not self.prev_ab:
+            self.ab_clean = True
+        if xy_now and not self.prev_xy:
+            self.xy_clean = True
+        if (ab_now or self.prev_ab) and (x_pressed or y_pressed):
+            self.ab_clean = False
+        if (xy_now or self.prev_xy) and (a_pressed or b_pressed):
+            self.xy_clean = False
+        if self.prev_ab and not ab_now and self.ab_clean:
+            self.mode = LocomotionMode(min(LocomotionMode.INJURED_WALK, self.mode + 1))
+            print(f"[PlannerLoop] Mode -> {self.mode.value}: {self.mode.name}")
+        if self.prev_xy and not xy_now and self.xy_clean:
+            self.mode = LocomotionMode(max(LocomotionMode.IDLE, self.mode - 1))
+            print(f"[PlannerLoop] Mode -> {self.mode.value}: {self.mode.name}")
+        self.prev_ab = ab_now
+        self.prev_xy = xy_now
+
     def run_once(self, stream_mode: StreamMode):
         """Execute one iteration of the planner control loop."""
         try:
@@ -1967,18 +2003,7 @@ class PlannerStreamer:
                 return
             self.last_xrt_timestamp = xrt_timestamp
 
-            # A+B => next mode; X+Y => previous mode (rising edges)
-            a_pressed, b_pressed, x_pressed, y_pressed = get_abxy_buttons()
-            ab_now = bool(a_pressed) and bool(b_pressed)
-            xy_now = bool(x_pressed) and bool(y_pressed)
-            if ab_now and not self.prev_ab:
-                self.mode = LocomotionMode(min(LocomotionMode.INJURED_WALK, self.mode + 1))
-                print(f"[PlannerLoop] Mode -> {self.mode.value}: {self.mode.name}")
-            if xy_now and not self.prev_xy:
-                self.mode = LocomotionMode(max(LocomotionMode.IDLE, self.mode - 1))
-                print(f"[PlannerLoop] Mode -> {self.mode.value}: {self.mode.name}")
-            self.prev_ab = ab_now
-            self.prev_xy = xy_now
+            self.update_gait_mode(*get_abxy_buttons())
 
             # Read axes/joysticks to control movement, facing, speed and mode
             lx, ly, rx, ry = get_controller_axes()
@@ -2641,6 +2666,21 @@ if __name__ == "__main__":
         help="Run manager with planner and pose threads (interactive)",
     )
     parser.add_argument(
+        "--input-source",
+        "--input_source",
+        choices=("xrobotoolkit", "isaac"),
+        default="xrobotoolkit",
+        help=(
+            "Live XR source: 'xrobotoolkit' (PICO) or 'isaac' (CloudXR web client, e.g. "
+            "Meta Quest 3 in the Quest Browser, see docs/QUEST3_SETUP.md)"
+        ),
+    )
+    parser.add_argument(
+        "--isaac-use-adb",
+        action="store_true",
+        help="With --input-source isaac: route CloudXR over a USB ADB tunnel instead of Wi-Fi",
+    )
+    parser.add_argument(
         "--offline_vr_file",
         "--offline-vr-file",
         type=str,
@@ -2837,6 +2877,12 @@ if __name__ == "__main__":
         )
     elif args.offline_auto_pose or args.offline_auto_vr3pt:
         parser.error("offline auto mode requires --offline-vr-file")
+    elif args.input_source == "isaac":
+        from interface.teleop.xr.isaac_xrt import IsaacXRoboToolkit
+
+        xrt = IsaacXRoboToolkit(use_adb=args.isaac_use_adb)
+        print("[XR] Isaac Capture / CloudXR source: open https://<this-PC-IP>:48322 "
+              "in the headset browser and connect")
 
     # Standalone VR3Pt test modes (exit after finishing)
     if args.vr3pt_test:
