@@ -17,6 +17,13 @@ Differences from PICO:
   skeleton drives POSE mode only.
 - Body tracking may lose fidelity while controllers are held; keep the controllers in hand
   anyway, all mode switches use them.
+- POSE is locked out for the Quest (`run_h2_teleop_head_adjust.sh quest` passes
+  `--disable-pose-mode` unless `ALLOW_POSE=1`): the estimated legs cannot balance the robot, and
+  Quest body-joint axes differ from PICO's, so POSE also needs a joint-frame calibration
+  (`--smpl-joint-frame-calibration`, made by the sonic_h2_env `quest-body-record` command).
+- Live three-point tracking goes through `TrackingJumpFilter`
+  (`src/interface/teleop/tracking_jump_filter.py`): single-sample glitches where the controllers
+  and headset jump by ~1 m are dropped and the last good sample is held.
 
 ## Requirements
 - PC with NVIDIA GPU (NVENC), Quest 3 and PC on the **same Wi-Fi**, no client isolation.
@@ -50,11 +57,11 @@ On the Quest 3 (Quest Browser), with terminal 4 running:
 ## Controls (same as PICO)
 | Buttons | Action |
 |---|---|
-| A+B+X+Y (from OFF) | Calibrate (stand in the zero pose: upright, arms down) and start PLANNER mode |
+| A+B+X+Y (from OFF) | Calibrate (copy the robot's pose: upright, arms along the sides, elbows slightly bent, hands at the same height) and start PLANNER mode |
 | Left stick | Walk (starts in slow walk); right stick X turns |
 | Left stick click | PLANNER ↔ VR_3PT (arms/head follow you, legs from the planner) |
-| A+X | PLANNER ↔ POSE (full body follows you) |
-| B+Y | POSE ↔ upper body frozen |
+| A+X | PLANNER ↔ POSE (full body follows you). Ignored with the Quest unless `ALLOW_POSE=1` |
+| B+Y | POSE ↔ upper body frozen. Ignored with the Quest unless `ALLOW_POSE=1` |
 | A+B / X+Y (press and release) | Next / previous locomotion style |
 | Hold left menu (POSE) | Pause full-body tracking |
 | Triggers | Close hands |

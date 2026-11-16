@@ -52,6 +52,7 @@ from interface.teleop.smpl_arm_position_retarget import (
     smpl_joints_world_from_local,
     xrt_joint_positions_in_pelvis_frame,
 )
+from interface.teleop.tracking_jump_filter import TrackingJumpFilter
 from interface.teleop.smpl_joint_frame_calibration import (
     corrected_xrt_global_rotations,
     load_joint_frame_calibration,
@@ -897,6 +898,9 @@ class PicoReader:
         self._last_stamp_ns = None
         self._latest = None
         self._lock = threading.Lock()
+        # Drops single-sample controller/headset glitches (Quest: ~1 m jumps lasting one frame)
+        self._jump_filter = TrackingJumpFilter()
+        self._last_good_3pt = None
 
     def start(self):
         self._thread.start()
@@ -950,10 +954,15 @@ class PicoReader:
                     # three-point wrists/head from controllers + headset; the body skeleton
                     # still drives POSE mode.
                     if getattr(xrt, "controller_3pt", False) and xrt.controllers_valid():
-                        poses = xrt.get_vr_3pt_poses()
-                        sample["vr_3pt_pose_raw"] = _process_xrt_3pt_pose(
-                            poses[0], poses[1], poses[2]
-                        )
+                        poses = np.asarray(xrt.get_vr_3pt_poses(), dtype=np.float64)
+                        if self._jump_filter.accept(poses[:, :3]):
+                            sample["vr_3pt_pose_raw"] = _process_xrt_3pt_pose(
+                                poses[0], poses[1], poses[2]
+                            )
+                            self._last_good_3pt = (sample["vr_3pt_pose_raw"], sample["headset_pose"])
+                        elif self._last_good_3pt is not None:
+                            # Impossible jump (tracking glitch): keep the last good sample
+                            sample["vr_3pt_pose_raw"], sample["headset_pose"] = self._last_good_3pt
                 with self._lock:
                     self._latest = sample
                 now = time.time()
@@ -2252,6 +2261,7 @@ def run_pico_manager(
     smpl_vis_source: str = "sent",
     smpl_joint_frame_calibration: str = "",
     head_pitch_joystick: HeadPitchJoystick | None = None,
+    disable_pose_mode: bool = False,
 ):
     """
     Manager: creates shared PUB socket and runs pose/planner streamers based on current mode.
@@ -2354,6 +2364,8 @@ def run_pico_manager(
         print("[Manager] Offline auto-VR3Point enabled; recorded mode buttons are ignored")
     else:
         print("Manager controls: A+X=toggle mode, A+B+X+Y=start/stop policy")
+        if disable_pose_mode:
+            print("[Manager] POSE mode DISABLED (--disable-pose-mode): A+X and B+Y are ignored")
     current_mode = StreamMode.OFF
     auto_pose_pending = offline_auto_pose
     auto_vr3pt_pending = offline_auto_vr3pt
@@ -2502,6 +2514,12 @@ def run_pico_manager(
                         )
                     else:
                         new_mode = StreamMode.POSE
+
+            # Full-body POSE can be locked out (Quest: leg tracking is estimated, POSE is unsafe)
+            if disable_pose_mode and new_mode in (StreamMode.POSE, StreamMode.POSE_PAUSE) \
+                    and new_mode != current_mode:
+                print(f"[Manager] POSE mode is disabled: staying in {current_mode.name}")
+                new_mode = current_mode
 
             # Handle mode transitions before running loop
             if new_mode != current_mode:
@@ -2659,6 +2677,12 @@ if __name__ == "__main__":
         type=str,
         default="npz",
         help="Recording format: 'npz' or 'bin' (default: npz)",
+    )
+    parser.add_argument(
+        "--disable-pose-mode",
+        "--disable_pose_mode",
+        action="store_true",
+        help="Manager: ignore the A+X / B+Y requests for full-body POSE mode (PLANNER and VR_3PT only)",
     )
     parser.add_argument(
         "--manager",
@@ -2932,6 +2956,7 @@ if __name__ == "__main__":
             offline_auto_vr3pt=args.offline_auto_vr3pt,
             vr3pt_robot_profile=args.vr3pt_robot_profile,
             head_pitch_joystick=head_pitch_joystick,
+            disable_pose_mode=args.disable_pose_mode,
         )
     else:
         # Run legacy single-thread pose streaming

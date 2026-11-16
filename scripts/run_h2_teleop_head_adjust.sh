@@ -16,7 +16,11 @@ case "$ROLE" in
   planner) exec bash "$ROOT/scripts/run_planner.sh" --publish-only "$@" ;;
   pico|quest)
     PYTHON="$ROOT/.venv_teleop/bin/python"; SOURCE=()
-    if [[ "$ROLE" == quest ]]; then PYTHON="$ROOT/.venv_quest/bin/python"; SOURCE=(--input-source isaac); fi
+    if [[ "$ROLE" == quest ]]; then
+      PYTHON="$ROOT/.venv_quest/bin/python"; SOURCE=(--input-source isaac)
+      # Quest legs are estimated, not measured: full-body POSE is locked out unless ALLOW_POSE=1
+      [[ "${ALLOW_POSE:-0}" == 1 ]] || SOURCE+=(--disable-pose-mode)
+    fi
     COMMAND=("$PYTHON" -m interface.teleop.pico "${SOURCE[@]}"
       --manager --vr3pt-robot-profile g1 --smpl-wrist-source g1
       --head-control "$HEAD_CONTROL" --head-yaw-deg "$HEAD_YAW_DEG"
