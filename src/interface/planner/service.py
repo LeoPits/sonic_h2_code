@@ -136,10 +136,18 @@ def main():
     parser.add_argument("--publish-only", action="store_true")
     parser.add_argument("--keyboard", action="store_true", help="run planner inference and keyboard control in this terminal")
     parser.add_argument("--startup-timeout", type=float, default=600, help="keyboard worker startup timeout in seconds")
+    parser.add_argument("--speed", type=float, default=.3, help="keyboard: initial speed in m/s")
+    parser.add_argument("--max-speed", type=float, default=7.5, help="keyboard: speed cap in m/s (+ stops there)")
+    parser.add_argument("--modes", type=lambda v: [int(x) for x in v.split(",") if x.strip()], default=None,
+                        help="keyboard: comma-separated selectable modes, e.g. 0,1 (default: all)")
     args = parser.parse_args()
     if args.keyboard:
         if not np.isfinite(args.startup_timeout) or args.startup_timeout <= 0:
             parser.error("--startup-timeout must be finite and positive")
+        if not (np.isfinite(args.speed) and np.isfinite(args.max_speed) and 0 <= args.speed and 0 < args.max_speed <= 7.5):
+            parser.error("--speed must be >= 0 and --max-speed in (0, 7.5]")
+        if args.modes is not None and (not args.modes or any(m < 0 or m > 26 for m in args.modes)):
+            parser.error("--modes must list modes between 0 and 26")
         from interface.planner.keyboard import run
         try:
             run(args)

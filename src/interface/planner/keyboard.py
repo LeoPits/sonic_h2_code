@@ -24,8 +24,12 @@ MODE_NAMES = (
 
 
 class PlannerControl:
-    def __init__(self, speed=.3):
-        self.mode, self.speed, self.heading = 1, speed, 0.
+    def __init__(self, speed=.3, max_speed=7.5, modes=None):
+        # Optional limits for hardware sessions: speed cap and the selectable modes.
+        self.max_speed = max_speed
+        self.modes = sorted(set(modes)) if modes else list(range(len(MODE_NAMES)))
+        self.mode = 1 if 1 in self.modes else self.modes[0]
+        self.speed, self.heading = round(min(speed, max_speed), 2), 0.
         self.enabled = False
         self.direction = (0., 0.)
         self.move_until = 0.
@@ -37,11 +41,13 @@ class PlannerControl:
 
     def key(self, key, now):
         if isinstance(key, str) and key in tuple(str(i) for i in range(10)):
-            self.mode = int(key)
+            if int(key) in self.modes:
+                self.mode = int(key)
         elif key in ("[", "]"):
-            self.mode = (self.mode + (1 if key == "]" else -1)) % len(MODE_NAMES)
+            index = self.modes.index(self.mode) + (1 if key == "]" else -1)
+            self.mode = self.modes[index % len(self.modes)]
         elif key in ("+", "=", "-", "_"):
-            self.speed = round(min(7.5, max(0., self.speed + (.1 if key in ("+", "=") else -.1))), 2)
+            self.speed = round(min(self.max_speed, max(0., self.speed + (.1 if key in ("+", "=") else -.1))), 2)
         elif key in (" ", "x"):
             self.stop()
         elif key in ("\n", "\r"):
@@ -89,7 +95,9 @@ def control_loop(args, *, worker=None, log_path=None):
     status = RuntimeStatus(args.state)
     try:
         with RuntimeClient("planner_keyboard", endpoint, ttl_ms=500) as client, Terminal() as terminal:
-            control = PlannerControl()
+            control = PlannerControl(getattr(args, "speed", .3), getattr(args, "max_speed", 7.5),
+                                     getattr(args, "modes", None))
+            limited = len(control.modes) < len(MODE_NAMES) or control.max_speed < 7.5
             active = False
             prepared = worker is None
             started = time.monotonic()
@@ -131,6 +139,7 @@ def control_loop(args, *, worker=None, log_path=None):
                     "SONIC_unitree_h2 | G1 planner keyboard control", status.label,
                     "Planner: ready" if prepared else "Planner: preparing TensorRT engine (Esc cancels)",
                     "0-9: mode   [ / ]: previous/next mode (0-26)   +/-: speed (0.1 m/s)",
+                    *([f"LIMITS: modes {control.modes}, speed <= {control.max_speed:.1f} m/s"] if limited else []),
                     "Hold W/S: forward/back   A/D: strafe   Q/E: turn left/right (10 deg)",
                     "Enter: activate/deactivate mode   Space/x: stand   Esc/Ctrl+C: quit",
                     f"Mode: {control.mode} {MODE_NAMES[control.mode]} | Speed: {control.speed:.1f} m/s | Heading: {math.degrees(control.heading):.0f} deg",

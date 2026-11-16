@@ -134,3 +134,25 @@ def test_planner_modes_speed_and_stationary_activation():
     assert planner.mode == 4 and len(MODE_NAMES) == 27
     planner.key('\n', 2)
     assert planner.request(2) is None
+
+
+def test_planner_limits_for_hardware_sessions():
+    planner = PlannerControl(speed=.1, max_speed=.3, modes=[0, 1])
+    assert planner.mode == 1 and planner.speed == pytest.approx(.1)
+    for _ in range(10):
+        planner.key("+", 0)
+    assert planner.speed == pytest.approx(.3)
+    planner.key("3", 0)                     # run is not allowed
+    assert planner.mode == 1
+    planner.key("]", 0)
+    assert planner.mode == 0
+    planner.key("]", 0)
+    assert planner.mode == 1
+    assert PlannerControl(speed=1.0, max_speed=.3).speed == pytest.approx(.3)
+
+
+def test_planner_defaults_unchanged():
+    planner = PlannerControl()
+    assert planner.mode == 1 and planner.speed == pytest.approx(.3)
+    planner.key("3", 0)
+    assert planner.mode == 3
