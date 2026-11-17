@@ -1916,6 +1916,7 @@ class PlannerStreamer:
         zmq_feedback_port: int = 5559,
         speed_scale: float = DEFAULT_PLANNER_SPEED_SCALE,
         max_speed: float = DEFAULT_PLANNER_MAX_SPEED,
+        modes: list[int] | None = None,
     ):
         self.socket = socket
         self.reader = reader
@@ -1931,8 +1932,11 @@ class PlannerStreamer:
             raise ValueError(f"planner max speed must be positive, got {max_speed}")
         self.speed_scale = float(speed_scale)
         self.max_speed = float(max_speed)
-        # Current locomotion mode, default IDLE
-        self.mode = LocomotionMode.SLOW_WALK  # stick walks right after start; A+B / X+Y change style
+        # Gaits A+B / X+Y can select (hardware sessions: only slow walk).
+        self.modes = sorted({LocomotionMode(m) for m in modes}) if modes else list(LocomotionMode)
+        # Stick walks right after start (slow walk when allowed); A+B / X+Y change style
+        self.mode = (LocomotionMode.SLOW_WALK if LocomotionMode.SLOW_WALK in self.modes
+                     else self.modes[0])
         self.prev_ab = False
         self.prev_xy = False
         self.ab_clean = False
@@ -1949,6 +1953,7 @@ class PlannerStreamer:
             f"[PlannerLoop] Speed limiter: scale={self.speed_scale:.2f}, "
             f"max={self.max_speed:.2f} m/s"
         )
+        print(f"[PlannerLoop] Gaits: {[m.name for m in self.modes]} (start {self.mode.name})")
         # VR_3PT -> PLANNER: ramp the arms from where they are to the planner pose instead of
         # snapping (the policy would track the jump at full speed). 0 disables the ramp.
         self.vr3pt_exit_ramp_s = max(0.0, float(os.environ.get("VR3PT_EXIT_RAMP_S", "1.5")))
@@ -2029,12 +2034,18 @@ class PlannerStreamer:
             self.ab_clean = False
         if (xy_now or self.prev_xy) and (a_pressed or b_pressed):
             self.xy_clean = False
-        if self.prev_ab and not ab_now and self.ab_clean:
-            self.mode = LocomotionMode(min(LocomotionMode.INJURED_WALK, self.mode + 1))
-            print(f"[PlannerLoop] Mode -> {self.mode.value}: {self.mode.name}")
-        if self.prev_xy and not xy_now and self.xy_clean:
-            self.mode = LocomotionMode(max(LocomotionMode.IDLE, self.mode - 1))
-            print(f"[PlannerLoop] Mode -> {self.mode.value}: {self.mode.name}")
+        step = (1 if self.prev_ab and not ab_now and self.ab_clean else 0) \
+            - (1 if self.prev_xy and not xy_now and self.xy_clean else 0)
+        if step:
+            # Step within the allowed gaits, clamped at both ends (no wrap-around)
+            modes = getattr(self, "modes", None) or list(LocomotionMode)
+            index = modes.index(self.mode) if self.mode in modes else 0
+            new_mode = modes[min(len(modes) - 1, max(0, index + step))]
+            if new_mode == self.mode:
+                print(f"[PlannerLoop] Gait stays {self.mode.name} (allowed: {[m.name for m in modes]})")
+            else:
+                self.mode = new_mode
+                print(f"[PlannerLoop] Mode -> {self.mode.value}: {self.mode.name}")
         self.prev_ab = ab_now
         self.prev_xy = xy_now
 
@@ -2295,6 +2306,7 @@ def run_pico_manager(
     smpl_wrist_source: str = "g1",
     planner_speed_scale: float = DEFAULT_PLANNER_SPEED_SCALE,
     planner_max_speed: float = DEFAULT_PLANNER_MAX_SPEED,
+    planner_modes: list[int] | None = None,
     offline_auto_pose: bool = False,
     offline_auto_vr3pt: bool = False,
     vr3pt_robot_profile: str = "g1",
@@ -2372,6 +2384,7 @@ def run_pico_manager(
         zmq_feedback_port=zmq_feedback_port,
         speed_scale=planner_speed_scale,
         max_speed=planner_max_speed,
+        modes=planner_modes,
     )
     head_pose_streamer = HeadPoseStreamer(socket=socket, reader=reader,
                                           pitch_joystick=head_pitch_joystick)
@@ -2902,6 +2915,12 @@ if __name__ == "__main__":
             f"(default: {DEFAULT_PLANNER_MAX_SPEED})"
         ),
     )
+    parser.add_argument(
+        "--planner-modes",
+        type=lambda v: [int(x) for x in v.split(",") if x.strip()],
+        default=None,
+        help="Comma-separated gaits A+B / X+Y may select, e.g. 1 = slow walk only (default: all)",
+    )
     args = parser.parse_args()
 
     head_pitch_joystick = None
@@ -2921,6 +2940,11 @@ if __name__ == "__main__":
         parser.error("--planner-speed-scale must be in (0, 1]")
     if args.planner_max_speed <= 0.0:
         parser.error("--planner-max-speed must be positive")
+    if args.planner_modes is not None and (
+        not args.planner_modes
+        or any(m not in LocomotionMode._value2member_map_ for m in args.planner_modes)
+    ):
+        parser.error(f"--planner-modes must list values between 0 and {max(LocomotionMode)}")
     if args.offline_auto_pose and not args.manager:
         parser.error("--offline-auto-pose requires --manager")
     if args.offline_auto_vr3pt and not args.manager:
@@ -2997,6 +3021,7 @@ if __name__ == "__main__":
             smpl_joint_frame_calibration=args.smpl_joint_frame_calibration,
             planner_speed_scale=args.planner_speed_scale,
             planner_max_speed=args.planner_max_speed,
+            planner_modes=args.planner_modes,
             offline_auto_pose=args.offline_auto_pose,
             offline_auto_vr3pt=args.offline_auto_vr3pt,
             vr3pt_robot_profile=args.vr3pt_robot_profile,
