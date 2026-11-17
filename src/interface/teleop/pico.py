@@ -1949,6 +1949,41 @@ class PlannerStreamer:
             f"[PlannerLoop] Speed limiter: scale={self.speed_scale:.2f}, "
             f"max={self.max_speed:.2f} m/s"
         )
+        # VR_3PT -> PLANNER: ramp the arms from where they are to the planner pose instead of
+        # snapping (the policy would track the jump at full speed). 0 disables the ramp.
+        self.vr3pt_exit_ramp_s = max(0.0, float(os.environ.get("VR3PT_EXIT_RAMP_S", "1.5")))
+        self.exit_ramp_upper: np.ndarray | None = None
+        self.exit_ramp_start = 0.0
+        print(f"[PlannerLoop] VR_3PT exit ramp: {self.vr3pt_exit_ramp_s:.1f} s")
+
+    def start_vr3pt_exit_ramp(self):
+        """Hold the measured upper body, then blend it into the planner pose over the ramp."""
+        self.exit_ramp_upper = None
+        if self.vr3pt_exit_ramp_s <= 0.0:
+            return
+        self.feedback_reader.poll_feedback(timeout_ms=500)
+        target = self.feedback_reader.upper_body_position_target
+        if target is None:
+            print("[PlannerLoop] WARNING: no robot feedback, VR_3PT exit without ramp")
+            return
+        self.exit_ramp_upper = np.asarray(target, dtype=np.float32)
+        self.exit_ramp_start = time.monotonic()
+        print(f"[PlannerLoop] VR_3PT exit: arms ramp to planner pose in {self.vr3pt_exit_ramp_s:.1f} s")
+
+    def cancel_vr3pt_exit_ramp(self):
+        self.exit_ramp_upper = None
+
+    def exit_ramp_blend(self) -> float | None:
+        """Blend for this tick (0 = arms held, 1 = planner pose), or None when no ramp runs."""
+        if self.exit_ramp_upper is None:
+            return None
+        elapsed = time.monotonic() - self.exit_ramp_start
+        blend = elapsed / self.vr3pt_exit_ramp_s
+        if blend >= 1.0:
+            self.exit_ramp_upper = None
+            print(f"[PlannerLoop] VR_3PT exit ramp done after {elapsed:.2f} s")
+            return None
+        return blend
 
     def reset_yaw(self):
         """Called when entering planner mode. Resets state for fresh start."""
@@ -2050,8 +2085,13 @@ class PlannerStreamer:
             upper_body_position = None
             left_hand_position = None
             right_hand_position = None
+            upper_body_blend = None
             if stream_mode == StreamMode.PLANNER_FROZEN_UPPER_BODY:
                 upper_body_position = self.feedback_reader.upper_body_position_target
+            elif stream_mode == StreamMode.PLANNER:
+                upper_body_blend = self.exit_ramp_blend()
+                if upper_body_blend is not None:
+                    upper_body_position = self.exit_ramp_upper.tolist()
 
             # Hand control is independent of the body planner sub-mode. Always
             # attach fresh Trigger-derived targets so DEX3 and Inspire behave
@@ -2113,6 +2153,7 @@ class PlannerStreamer:
                 speed=speed,
                 height=-1.0,
                 upper_body_position=upper_body_position,
+                upper_body_blend=upper_body_blend,
                 left_hand_position=left_hand_position,
                 right_hand_position=right_hand_position,
                 vr_3pt_position=vr_3pt_position,
@@ -2545,7 +2586,11 @@ def run_pico_manager(
                     # whether entering from POSE or returning from VR_3PT
                     # (the old targets are stale after VR_3PT moved the arms)
                     planner_streamer.save_upper_body_position_target()
-                elif new_mode == StreamMode.PLANNER_VR_3PT:
+                # A pending exit ramp never outlives PLANNER (re-entering VR_3PT, OFF, ...)
+                planner_streamer.cancel_vr3pt_exit_ramp()
+                if new_mode == StreamMode.PLANNER and current_mode == StreamMode.PLANNER_VR_3PT:
+                    planner_streamer.start_vr3pt_exit_ramp()
+                if new_mode == StreamMode.PLANNER_VR_3PT:
                     # Recalibrate VR tracking against the robot's actual current pose
                     # (read via runtime state feedback + FK) to prevent sudden jumps
                     planner_streamer.recalibrate_for_vr3pt()

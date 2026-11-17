@@ -23,6 +23,19 @@ def standing_g1():
     return g1_reference(np.tile(G1_DEFAULT, (10, 1)), np.zeros((10, 29)), np.tile([1, 0, 0, 0], (10, 1)))
 
 
+def held_upper_reference(lower, upper, blend=0.0):
+    """Planner reference with the upper body held at `upper` (G1 order, UPPER joints).
+
+    blend 0 holds `upper` (FROZEN mode); blend 1 is the planner's own upper body. Values in
+    between ramp the arms from where VR_3PT left them to the planner pose instead of jumping.
+    """
+    a = float(np.clip(blend, 0.0, 1.0))
+    q = np.array(lower["joint_pos"]); dq = np.array(lower["joint_vel"])
+    q[:, UPPER] = (1.0 - a) * np.asarray(upper) + a * q[:, UPPER]
+    dq[:, UPPER] *= a
+    return g1_reference(q, dq, lower["root_quat"])
+
+
 def unpack(message: bytes):
     topic = next((t for t in TOPICS if message.startswith(t.encode())), None)
     if topic is None or len(message) > 131072:
@@ -142,9 +155,8 @@ def main():
                         elif lower_fresh:
                             reference = dict(lower)
                             if "upper_body_position" in data:
-                                q = np.array(lower["joint_pos"]); dq = np.array(lower["joint_vel"])
-                                q[:, UPPER] = data["upper_body_position"]; dq[:, UPPER] = 0
-                                reference = g1_reference(q, dq, lower["root_quat"])
+                                blend = float(data.get("upper_body_blend", [0])[0])
+                                reference = held_upper_reference(lower, data["upper_body_position"], blend)
                             body.send("g1", reference)
                 else:
                     entry = latest.get("pose")

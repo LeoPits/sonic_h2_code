@@ -88,6 +88,7 @@ def build_planner_message(
     vr_3pt_position: Sequence[float] | None = None,
     vr_3pt_orientation: Sequence[float] | None = None,
     vr_3pt_compliance: Sequence[float] | None = None,
+    upper_body_blend: float | None = None,
 ) -> bytes:
     """
     Assemble a 'planner' topic message:
@@ -128,6 +129,11 @@ def build_planner_message(
         )
         for value in upper_body_position:
             payload += struct.pack("<f", float(value))
+
+    # 0 = hold upper_body_position, 1 = planner's own upper body (ramp after VR_3PT exit)
+    if upper_body_blend is not None:
+        fields.append({"name": "upper_body_blend", "dtype": "f32", "shape": [1]})
+        payload += struct.pack("<f", float(upper_body_blend))
 
     if upper_body_velocity is not None:
         fields.append(
