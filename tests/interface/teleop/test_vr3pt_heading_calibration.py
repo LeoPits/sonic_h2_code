@@ -46,5 +46,28 @@ class VR3PtHeadingCalibrationTest(unittest.TestCase):
                 self.assertLess((delta * d_op.inv()).magnitude(), 1e-4, f"{axis} hand {i}")
 
 
+class VR3PtHeadingNeckTest(unittest.TestCase):
+    """heading: calibrating while looking down must not leave the robot neck/torso tilted."""
+
+    def test_neck_upright_after_calibrating_looking_down(self):
+        for profile in ("g1", "h2-native"):
+            p = ThreePointPose(robot_profile=profile, calib_mode="heading")
+            p.reset_with_measured_q(G1_FEEDBACK_DEFAULT_ANGLES)
+            head = sRot.from_euler("ZYX", [20, 25, 5], degrees=True)
+            hands = [_pose([0.3, 0.2, 1.0], sRot.identity()), _pose([0.3, -0.2, 1.0], sRot.identity())]
+            raw = lambda r: np.stack([*hands, _pose([0, 0, 1.6], r)]).astype(np.float32)
+            cal = sRot.from_quat(p.process_vr_pose(raw(head))[2, 3:], scalar_first=True)
+            if profile == "g1":
+                self.assertLess(cal.magnitude(), 1e-4, "g1 neck not upright at calibration")
+            # Nodding 10 deg further down (operator heading frame) pitches the neck by 10 deg.
+            yaw = sRot.from_euler("z", 20, degrees=True)
+            nod = sRot.from_euler("y", 10, degrees=True)
+            out = sRot.from_quat(
+                p.process_vr_pose(raw(yaw * nod * yaw.inv() * head))[2, 3:], scalar_first=True)
+            self.assertAlmostEqual((out * cal.inv()).magnitude(), np.deg2rad(10), places=4, msg=profile)
+            if profile == "g1":
+                self.assertLess((out * nod.inv()).magnitude(), 1e-4)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1154,6 +1154,9 @@ class ThreePointPose:
         self._calibration_lwrist_rot_offset: sRot | None = None  # orientation offset
         self._calibration_rwrist_rot_offset: sRot | None = None
         self._calibration_neck_rot_offset: sRot | None = None
+        # heading mode: inverse of the head pitch/roll at calibration, so the robot neck/torso
+        # starts upright even when the operator calibrates looking down.
+        self._calibration_neck_tilt_inv: sRot | None = None
         self._calibration_torso_origin: np.ndarray | None = None
         # Override robot q for FK during recalibration (e.g. measured joints for VR 3PT)
         self._override_robot_q: np.ndarray | None = None
@@ -1293,7 +1296,11 @@ class ThreePointPose:
                 f"pitch {pitch:.1f} deg, roll {roll:.1f} deg (calib_mode={self.calib_mode})"
             )
             if self.calib_mode == "heading":
-                neck_rot = sRot.from_euler("z", yaw, degrees=True)
+                yaw_rot = sRot.from_euler("z", yaw, degrees=True)
+                # Hands use the yaw-only frame; the neck command is relative to the full
+                # calibration head attitude (as in legacy), expressed in that frame.
+                self._calibration_neck_tilt_inv = (yaw_rot.inv() * neck_rot).inv()
+                neck_rot = yaw_rot
             self._calibration_neck_quat_inv = neck_rot.inv().as_quat(scalar_first=True)
         calib_inv_rot = sRot.from_quat(self._calibration_neck_quat_inv, scalar_first=True)
 
@@ -1364,6 +1371,8 @@ class ThreePointPose:
             neck_rot_corrected = calib_inv_rot * sRot.from_quat(
                 vr_3pt_pose[2, 3:], scalar_first=True
             )
+            if self._calibration_neck_tilt_inv is not None:
+                neck_rot_corrected = neck_rot_corrected * self._calibration_neck_tilt_inv
             self._calibration_neck_rot_offset = (
                 torso_rot * neck_rot_corrected.inv()
             )
@@ -1395,6 +1404,8 @@ class ThreePointPose:
         # Neck orientation: calibrated = robot-frame offset * inv(initial) * current
         neck_rot = sRot.from_quat(vr_3pt_pose[2, 3:], scalar_first=True)
         neck_rot_corrected = calib_inv_rot * neck_rot
+        if self._calibration_neck_tilt_inv is not None:
+            neck_rot_corrected = neck_rot_corrected * self._calibration_neck_tilt_inv
         if self._calibration_neck_rot_offset is not None:
             neck_rot_corrected = self._calibration_neck_rot_offset * neck_rot_corrected
         calibrated[2, 3:] = neck_rot_corrected.as_quat(scalar_first=True)
@@ -1444,6 +1455,7 @@ class ThreePointPose:
         self._calibration_lwrist_rot_offset = None
         self._calibration_rwrist_rot_offset = None
         self._calibration_neck_rot_offset = None
+        self._calibration_neck_tilt_inv = None
         self._calibration_torso_origin = None
         self._override_robot_q = None
 
