@@ -71,6 +71,59 @@ inline std::optional<double> ClosureFromDex3Target(
   return std::clamp(closure, 0.0, 1.0);
 }
 
+// Fingers and thumb are read separately so the Quest "split" hand control
+// (trigger -> fingers, grip -> thumb) reaches the Inspire hand. Dex3 7-D order:
+// thumb_0..2 at [0, 3), middle and index at [3, 7). A target on the closed
+// reference segment (the legacy trigger path) gives fingers == thumb.
+constexpr std::size_t kDex3ThumbEnd = 3;
+
+struct HandClosure {
+  double fingers = 0.0;
+  double thumb = 0.0;
+};
+
+inline std::optional<double> ProjectOnReference(
+    const Dex3Target& target,
+    const Dex3Target& reference,
+    std::size_t begin,
+    std::size_t end) {
+  double numerator = 0.0;
+  double denominator = 0.0;
+  for (std::size_t i = begin; i < end; ++i) {
+    numerator += target[i] * reference[i];
+    denominator += reference[i] * reference[i];
+  }
+  if (!IsFinite(numerator) || denominator <= 0.0) return std::nullopt;
+  const double closure = numerator / denominator;
+  if (!IsFinite(closure)) return std::nullopt;
+  return std::clamp(closure, 0.0, 1.0);
+}
+
+inline std::optional<HandClosure> SplitClosureFromDex3Target(
+    const Dex3Target& target,
+    bool is_left) {
+  for (double value : target) {
+    if (!IsFinite(value)) return std::nullopt;
+  }
+  const auto& reference = is_left ? kLeftClosedReference
+                                  : kRightClosedReference;
+  const auto fingers =
+      ProjectOnReference(target, reference, kDex3ThumbEnd, target.size());
+  const auto thumb = ProjectOnReference(target, reference, 0, kDex3ThumbEnd);
+  if (!fingers.has_value() || !thumb.has_value()) return std::nullopt;
+  return HandClosure{*fingers, *thumb};
+}
+
+// Inspire order: pinky, ring, middle, index, thumb_bend, thumb_rotate.
+inline InspireTarget SplitTarget(
+    const HandClosure& closure,
+    double max_close_ratio) {
+  const double ratio = std::clamp(max_close_ratio, 0.2, 1.0);
+  const double fingers = 1.0 - ratio * std::clamp(closure.fingers, 0.0, 1.0);
+  const double thumb = 1.0 - ratio * std::clamp(closure.thumb, 0.0, 1.0);
+  return {fingers, fingers, fingers, fingers, thumb, thumb};
+}
+
 inline InspireTarget UniformTarget(double closure, double max_close_ratio) {
   const double bounded_closure = std::clamp(closure, 0.0, 1.0);
   const double bounded_ratio = std::clamp(max_close_ratio, 0.2, 1.0);
@@ -152,14 +205,16 @@ class InputGate {
       return;
     }
 
-    const auto closure = ClosureFromDex3Target(target, is_left);
+    const auto closure = SplitClosureFromDex3Target(target, is_left);
     if (!closure.has_value()) {
       armed = false;
       return;
     }
-    if (!armed && *closure > kReleaseThreshold) return;
+    if (!armed && std::max(closure->fingers, closure->thumb) > kReleaseThreshold) {
+      return;
+    }
     armed = true;
-    output = UniformTarget(*closure, max_close_ratio);
+    output = SplitTarget(*closure, max_close_ratio);
   }
 
   GateSnapshot state_{};

@@ -45,6 +45,7 @@ from interface.math.torch_transform import (
 from interface.teleop.h2_vr3pt_kinematics import (
     h2_configuration_from_g1_compatible_feedback,
 )
+from interface.teleop.hand_trigger_control import hand_control_mode, split_hand_target
 from interface.teleop.head_pose_command import HeadPoseCommandTracker, HeadPitchJoystick, FixedHeadPose
 from interface.teleop.manager_state_rate import ManagerStateRateLimiter
 from interface.teleop.smpl_arm_position_retarget import (
@@ -746,8 +747,17 @@ def compute_from_body_poses(
 #     return compute_from_body_poses(parent_indices, device, body_poses_np)
 
 
+# legacy: trigger > 0.5 closes the whole hand (IK solver); split: trigger -> fingers,
+# grip -> thumb, both proportional. See hand_trigger_control.py.
+HAND_CONTROL_MODE = hand_control_mode()
+
+
 def init_hand_ik_solvers():
     """Initialize hand IK solvers if available."""
+    if HAND_CONTROL_MODE == "split":
+        print("Hand control: split (trigger = fingers, grip = thumb, proportional)")
+    else:
+        print("Hand control: legacy (trigger > 0.5 closes the whole hand)")
     if G1GripperInverseKinematicsSolver is not None:
         left_solver = G1GripperInverseKinematicsSolver(side="left")
         right_solver = G1GripperInverseKinematicsSolver(side="right")
@@ -846,7 +856,16 @@ def get_abxy_buttons():
 def compute_hand_joints_from_inputs(
     left_solver, right_solver, left_trigger, left_grip, right_trigger, right_grip
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute left/right hand joints using IK solvers, or zeros if unavailable."""
+    """Compute left/right hand joints using IK solvers, or zeros if unavailable.
+
+    With QUEST_HAND_CONTROL=split the trigger closes the fingers and the grip the
+    thumb, proportionally, without the IK solvers (hand_trigger_control.py).
+    """
+    if HAND_CONTROL_MODE == "split":
+        return (
+            split_hand_target("left", left_trigger, left_grip),
+            split_hand_target("right", right_trigger, right_grip),
+        )
     if left_solver is not None and right_solver is not None:
         left_finger_data = generate_finger_data("left", left_trigger, left_grip)
         right_finger_data = generate_finger_data("right", right_trigger, right_grip)

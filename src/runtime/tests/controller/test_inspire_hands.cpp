@@ -55,6 +55,69 @@ TEST(InspireHands, ProjectsIntermediateDex3TargetsContinuously) {
   for (double q : target) EXPECT_NEAR(q, 0.5, 1e-12);
 }
 
+TEST(InspireHands, LegacyTargetsGiveEqualFingerAndThumbClosure) {
+  for (bool is_left : {true, false}) {
+    Dex3Target target = is_left ? inspire_hand_control::kLeftClosedReference
+                                : inspire_hand_control::kRightClosedReference;
+    for (double& q : target) q *= 0.3;
+    const auto split =
+        inspire_hand_control::SplitClosureFromDex3Target(target, is_left);
+    ASSERT_TRUE(split.has_value());
+    EXPECT_NEAR(split->fingers, 0.3, 1e-12);
+    EXPECT_NEAR(split->thumb, 0.3, 1e-12);
+    const auto split_target = inspire_hand_control::SplitTarget(*split, 0.6);
+    const auto uniform = inspire_hand_control::UniformTarget(0.3, 0.6);
+    for (std::size_t i = 0; i < split_target.size(); ++i) {
+      EXPECT_NEAR(split_target[i], uniform[i], 1e-12);
+    }
+  }
+}
+
+TEST(InspireHands, SplitTargetDrivesFingersAndThumbIndependently) {
+  // Quest split control: trigger 0.8 (fingers), grip 0.25 (thumb), right hand.
+  const auto& reference = inspire_hand_control::kRightClosedReference;
+  Dex3Target target{};
+  for (std::size_t i = 0; i < 3; ++i) target[i] = 0.25 * reference[i];
+  for (std::size_t i = 3; i < 7; ++i) target[i] = 0.8 * reference[i];
+  const auto split =
+      inspire_hand_control::SplitClosureFromDex3Target(target, false);
+  ASSERT_TRUE(split.has_value());
+  EXPECT_NEAR(split->fingers, 0.8, 1e-12);
+  EXPECT_NEAR(split->thumb, 0.25, 1e-12);
+
+  const auto inspire = inspire_hand_control::SplitTarget(*split, 1.0);
+  for (std::size_t i = 0; i < 4; ++i) EXPECT_NEAR(inspire[i], 0.2, 1e-12);
+  EXPECT_NEAR(inspire[4], 0.75, 1e-12);
+  EXPECT_NEAR(inspire[5], 0.75, 1e-12);
+
+  // Thumb only (grip pressed, trigger released): fingers stay open.
+  Dex3Target thumb_only{};
+  for (std::size_t i = 0; i < 3; ++i) thumb_only[i] = reference[i];
+  const auto thumb =
+      inspire_hand_control::SplitClosureFromDex3Target(thumb_only, false);
+  ASSERT_TRUE(thumb.has_value());
+  EXPECT_NEAR(thumb->fingers, 0.0, 1e-12);
+  EXPECT_NEAR(thumb->thumb, 1.0, 1e-12);
+}
+
+TEST(InspireHands, GripAloneBlocksArmingUntilReleased) {
+  InputGate gate;
+  const Dex3Target open{};
+  Dex3Target grip_only{};
+  for (std::size_t i = 0; i < 3; ++i) {
+    grip_only[i] = inspire_hand_control::kLeftClosedReference[i];
+  }
+  gate.Update(true, grip_only, false, open, 1.0, true);
+  EXPECT_FALSE(gate.Snapshot().left_armed);
+  gate.Update(true, open, false, open, 1.0, true);
+  EXPECT_TRUE(gate.Snapshot().left_armed);
+  gate.Update(true, grip_only, false, open, 1.0, true);
+  const auto left = gate.Snapshot().left;
+  for (std::size_t i = 0; i < 4; ++i) EXPECT_NEAR(left[i], 1.0, 1e-12);
+  EXPECT_NEAR(left[4], 0.0, 1e-12);
+  EXPECT_NEAR(left[5], 0.0, 1e-12);
+}
+
 TEST(InspireHands, RequiresReleaseBeforePressAndRearmsAfterReset) {
   InputGate gate;
   const Dex3Target open{};
