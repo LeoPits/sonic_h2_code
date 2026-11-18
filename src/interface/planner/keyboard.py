@@ -23,8 +23,15 @@ MODE_NAMES = (
 )
 
 
+# Planner `height` input (pelvis height in G1 metres). Only Squat (mode 4) follows it
+# continuously (0.79 standing .. 0.33 deepest); -1 = the mode's default (Squat: deepest).
+# Simulation only: the height keys work only with --allow-height, which only the sim
+# launcher passes; otherwise height stays -1 as before.
+HEIGHT_STANDING, HEIGHT_MIN, HEIGHT_STEP = .80, .30, .05
+
+
 class PlannerControl:
-    def __init__(self, speed=.3, max_speed=7.5, modes=None):
+    def __init__(self, speed=.3, max_speed=7.5, modes=None, allow_height=False):
         # Optional limits for hardware sessions: speed cap and the selectable modes.
         self.max_speed = max_speed
         self.modes = sorted(set(modes)) if modes else list(range(len(MODE_NAMES)))
@@ -33,6 +40,8 @@ class PlannerControl:
         self.enabled = False
         self.direction = (0., 0.)
         self.move_until = 0.
+        self.height = -1.
+        self.allow_height = bool(allow_height)
 
     def stop(self):
         self.enabled = False
@@ -48,6 +57,14 @@ class PlannerControl:
             self.mode = self.modes[index % len(self.modes)]
         elif key in ("+", "=", "-", "_"):
             self.speed = round(min(self.max_speed, max(0., self.speed + (.1 if key in ("+", "=") else -.1))), 2)
+        elif key in (",", "<", ".", ">") and self.allow_height:
+            # The first press starts from standing height, so entering Squat after it does not
+            # drop the robot straight to the deepest squat
+            current = HEIGHT_STANDING if self.height < 0 else self.height
+            step = HEIGHT_STEP if key in (".", ">") else -HEIGHT_STEP
+            self.height = round(min(HEIGHT_STANDING, max(HEIGHT_MIN, current + step)), 2)
+        elif key == "h" and self.allow_height:
+            self.height = -1.
         elif key in (" ", "x"):
             self.stop()
         elif key in ("\n", "\r"):
@@ -72,7 +89,7 @@ class PlannerControl:
         moving = bool(forward or left)
         mode = 0 if self.mode in (1, 2, 3) and not moving else self.mode
         return planner_command(mode=mode, movement=movement, facing=[c, s, 0.],
-                               speed=self.speed if moving and mode else 0.)
+                               speed=self.speed if moving and mode else 0., height=self.height)
 
 
 def stop_worker(process):
@@ -96,7 +113,7 @@ def control_loop(args, *, worker=None, log_path=None):
     try:
         with RuntimeClient("planner_keyboard", endpoint, ttl_ms=500) as client, Terminal() as terminal:
             control = PlannerControl(getattr(args, "speed", .3), getattr(args, "max_speed", 7.5),
-                                     getattr(args, "modes", None))
+                                     getattr(args, "modes", None), getattr(args, "allow_height", False))
             limited = len(control.modes) < len(MODE_NAMES) or control.max_speed < 7.5
             active = False
             prepared = worker is None
@@ -137,12 +154,18 @@ def control_loop(args, *, worker=None, log_path=None):
                     notice = "Stopped; runtime returns to standing"
                 terminal.draw([
                     "SONIC_unitree_h2 | G1 planner keyboard control", status.label,
+                    # Short lines first: small terminals cut the bottom and the right side
+                    f"Mode: {control.mode} {MODE_NAMES[control.mode]}{' (ACTIVE)' if request else ''}",
+                    (f"Height: {'default (-1)' if control.height < 0 else f'{control.height:.2f} m'}   , lower  . raise"
+                     if control.allow_height else "Height: default (-1), keys off (sim only: --allow-height)"),
                     "Planner: ready" if prepared else "Planner: preparing TensorRT engine (Esc cancels)",
                     "0-9: mode   [ / ]: previous/next mode (0-26)   +/-: speed (0.1 m/s)",
                     *([f"LIMITS: modes {control.modes}, speed <= {control.max_speed:.1f} m/s"] if limited else []),
                     "Hold W/S: forward/back   A/D: strafe   Q/E: turn left/right (10 deg)",
                     "Enter: activate/deactivate mode   Space/x: stand   Esc/Ctrl+C: quit",
-                    f"Mode: {control.mode} {MODE_NAMES[control.mode]} | Speed: {control.speed:.1f} m/s | Heading: {math.degrees(control.heading):.0f} deg",
+                    *([", / .: height -/+ 0.05 m (Squat only; first press = 0.80 standing)   h: default height"]
+                      if control.allow_height else []),
+                    f"Speed: {control.speed:.1f} m/s | Heading: {math.degrees(control.heading):.0f} deg",
                     f"Movement: {request['movement'] if request else [0, 0, 0]}",
                     "Direction expires 0.35 s after the last key repeat; keep this terminal focused.",
                     notice,

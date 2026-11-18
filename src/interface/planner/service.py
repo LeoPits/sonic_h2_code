@@ -140,6 +140,8 @@ def main():
     parser.add_argument("--max-speed", type=float, default=7.5, help="keyboard: speed cap in m/s (+ stops there)")
     parser.add_argument("--modes", type=lambda v: [int(x) for x in v.split(",") if x.strip()], default=None,
                         help="keyboard: comma-separated selectable modes, e.g. 0,1 (default: all)")
+    parser.add_argument("--allow-height", action="store_true",
+                        help="keyboard: enable the , / . height keys (Squat). SIMULATION ONLY")
     args = parser.parse_args()
     if args.keyboard:
         if not np.isfinite(args.startup_timeout) or args.startup_timeout <= 0:

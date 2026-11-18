@@ -156,3 +156,29 @@ def test_planner_defaults_unchanged():
     assert planner.mode == 1 and planner.speed == pytest.approx(.3)
     planner.key("3", 0)
     assert planner.mode == 3
+
+
+def test_planner_height_keys_are_off_by_default():
+    planner = PlannerControl()
+    planner.key('4', 0)
+    planner.key('\n', 0)
+    for key in (',', '.', ',', 'h'):
+        planner.key(key, 0)
+    assert planner.request(0)['height'] == -1
+
+
+def test_planner_height_keys_start_from_standing_and_clamp():
+    planner = PlannerControl(allow_height=True)
+    planner.key('4', 0)
+    planner.key('\n', 0)
+    assert planner.request(0)['height'] == -1          # default until a height key is used
+    planner.key(',', 0)
+    assert planner.request(0)['height'] == pytest.approx(.75)   # first press: 0.80 - 0.05
+    planner.key('.', 0)
+    planner.key('.', 0)
+    assert planner.height == pytest.approx(.80)        # capped at standing
+    for _ in range(20):
+        planner.key(',', 0)
+    assert planner.height == pytest.approx(.30)        # floor
+    planner.key('h', 0)
+    assert planner.request(0)['height'] == -1
