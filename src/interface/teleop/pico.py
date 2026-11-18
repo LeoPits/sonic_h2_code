@@ -1072,6 +1072,7 @@ class ThreePointPose:
         log_prefix: str = "ThreePointPose",
         robot_model=None,
         robot_profile: str = "g1",
+        calib_mode: str | None = None,
     ):
         """
         Initialize 3-point pose processor.
@@ -1085,8 +1086,18 @@ class ThreePointPose:
             robot_model: Optional pre-instantiated RobotModel. If None, will create one.
                         Used for FK-based calibration (no display required).
             robot_profile: FK calibration geometry, either ``g1`` or ``h2-native``.
+            calib_mode: ``heading`` (default) or ``legacy`` (upstream); defaults to $VR3PT_CALIB.
+                ``heading`` keeps only the yaw of the calibration headset pose as the
+                operator frame (looking down or tilting the head while calibrating no
+                longer tilts every hand motion), and applies the wrist orientation
+                offset on the right, so a hand rotation in space becomes the same
+                rotation of the robot hand whatever the controller grip axes are.
         """
         self.log_prefix = log_prefix
+        calib_mode = calib_mode or os.environ.get("VR3PT_CALIB", "heading")
+        if calib_mode not in {"legacy", "heading"}:
+            raise ValueError(f"Unsupported VR3PT_CALIB: {calib_mode}")
+        self.calib_mode = calib_mode
         self.with_g1_robot = with_g1_robot
         self.enable_waist_tracking = enable_waist_tracking
         self.enable_smpl_vis = enable_smpl_vis
@@ -1275,6 +1286,14 @@ class ThreePointPose:
         if self._calibration_neck_quat_inv is None:
             neck_quat_wxyz = vr_3pt_pose[2, 3:].copy()
             neck_rot = sRot.from_quat(neck_quat_wxyz, scalar_first=True)
+            # Head attitude at calibration (yaw about Z, pitch about Y, roll about X).
+            yaw, pitch, roll = neck_rot.as_euler("ZYX", degrees=True)
+            print(
+                f"[{self.log_prefix}] Calibration head attitude: yaw {yaw:.1f} deg, "
+                f"pitch {pitch:.1f} deg, roll {roll:.1f} deg (calib_mode={self.calib_mode})"
+            )
+            if self.calib_mode == "heading":
+                neck_rot = sRot.from_euler("z", yaw, degrees=True)
             self._calibration_neck_quat_inv = neck_rot.inv().as_quat(scalar_first=True)
         calib_inv_rot = sRot.from_quat(self._calibration_neck_quat_inv, scalar_first=True)
 
@@ -1323,9 +1342,17 @@ class ThreePointPose:
         self._calibration_lwrist_offset = lwrist_pos_corrected - robot_lwrist_pos
         self._calibration_rwrist_offset = rwrist_pos_corrected - robot_rwrist_pos
 
-        # Compute orientation offsets: calibrated = rot_offset * neck_corrected
-        self._calibration_lwrist_rot_offset = robot_lwrist_rot * lwrist_rot_corrected.inv()
-        self._calibration_rwrist_rot_offset = robot_rwrist_rot * rwrist_rot_corrected.inv()
+        # Compute orientation offsets.
+        # legacy:  calibrated = rot_offset * neck_corrected (hand rotation axes are
+        #          re-mapped by the calibration-time controller/robot mismatch)
+        # heading: calibrated = neck_corrected * rot_offset (hand rotation in space ==
+        #          robot hand rotation in space)
+        if self.calib_mode == "heading":
+            self._calibration_lwrist_rot_offset = lwrist_rot_corrected.inv() * robot_lwrist_rot
+            self._calibration_rwrist_rot_offset = rwrist_rot_corrected.inv() * robot_rwrist_rot
+        else:
+            self._calibration_lwrist_rot_offset = robot_lwrist_rot * lwrist_rot_corrected.inv()
+            self._calibration_rwrist_rot_offset = robot_rwrist_rot * rwrist_rot_corrected.inv()
 
         if self.robot_profile == "h2-native":
             torso_pose = get_robot_key_frame_poses(
@@ -1385,14 +1412,16 @@ class ThreePointPose:
         # Wrist orientations: rot_offset * (neck_inv * current)
         if self._calibration_lwrist_rot_offset is not None:
             lw_corrected = calib_inv_rot * sRot.from_quat(vr_3pt_pose[0, 3:], scalar_first=True)
-            calibrated[0, 3:] = (self._calibration_lwrist_rot_offset * lw_corrected).as_quat(
-                scalar_first=True
-            )
+            lw = (lw_corrected * self._calibration_lwrist_rot_offset
+                  if self.calib_mode == "heading"
+                  else self._calibration_lwrist_rot_offset * lw_corrected)
+            calibrated[0, 3:] = lw.as_quat(scalar_first=True)
         if self._calibration_rwrist_rot_offset is not None:
             rw_corrected = calib_inv_rot * sRot.from_quat(vr_3pt_pose[1, 3:], scalar_first=True)
-            calibrated[1, 3:] = (self._calibration_rwrist_rot_offset * rw_corrected).as_quat(
-                scalar_first=True
-            )
+            rw = (rw_corrected * self._calibration_rwrist_rot_offset
+                  if self.calib_mode == "heading"
+                  else self._calibration_rwrist_rot_offset * rw_corrected)
+            calibrated[1, 3:] = rw.as_quat(scalar_first=True)
 
         # Neck position via robot torso origin + the training-time local offset.
         neck_z = sRot.from_quat(calibrated[2, 3:], scalar_first=True).apply([0, 0, 1])
