@@ -126,3 +126,35 @@ def test_planner_gait_mode_not_changed_by_start_combo():
     assert streamer.mode == pico.LocomotionMode.WALK
     press((0, 0, 1, 1), (0, 0, 0, 0))
     assert streamer.mode == pico.LocomotionMode.SLOW_WALK
+
+
+def test_controllers_keep_stream_alive_during_body_dropout(monkeypatch):
+    """Body-tracking dropout must not freeze VR_3PT (it runs on controllers + headset)."""
+    from interface.teleop import pico
+
+    clock = FakeClock()
+    xrt = _xrt(clock)
+    monkeypatch.setattr(pico, "xrt", xrt)
+    frame = {"left_controller": _controller(), "right_controller": _controller(pos=(4, 5, 6)),
+             "head": _pose((0, 1.6, 0))}
+    xrt.ingest({**frame, "full_body": None})          # controllers before any body: not started
+    assert xrt.get_time_stamp_ns() == 0 and not pico.xr_tracking_data_available()
+    xrt.ingest({**frame, "full_body": _body()})
+    stamp = xrt.get_time_stamp_ns()
+    clock.t += 1_000_000_000                           # body now stale (> 0.5 s)
+    xrt.ingest({**frame, "full_body": None})
+    assert not xrt.is_body_data_available()
+    assert xrt.get_time_stamp_ns() > stamp
+    assert pico.xr_tracking_data_available()
+    clock.t += 1_000_000_000                           # controllers stale too: stream stops
+    assert not pico.xr_tracking_data_available()
+
+
+def test_timestamp_strictly_increases_within_one_clock_tick():
+    xrt = _xrt()
+    frame = {"left_controller": _controller(), "right_controller": _controller(),
+             "head": _pose((0, 1.6, 0)), "full_body": _body()}
+    xrt.ingest(frame)
+    first = xrt.get_time_stamp_ns()
+    xrt.ingest(frame)
+    assert xrt.get_time_stamp_ns() > first

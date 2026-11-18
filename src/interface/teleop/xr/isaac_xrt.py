@@ -248,8 +248,10 @@ class IsaacXRoboToolkit:
     """Drop-in replacement for the ``xrobotoolkit_sdk`` module used by ``interface.teleop.pico``.
 
     A background thread polls DeviceIO and caches the latest snapshot; getters only read the
-    cache. ``get_time_stamp_ns`` advances only when a new valid body frame arrives, which is what
-    ``PicoReader`` uses to de-duplicate samples.
+    cache. ``get_time_stamp_ns`` advances when a new valid body frame arrives, or (once body
+    tracking has started) when both controllers and the headset are tracked: ``PicoReader`` uses
+    it to de-duplicate samples, and VR_3PT is driven by the controllers, so a body-tracking
+    dropout must not freeze the arms and then make them jump when the body comes back.
     """
 
     is_offline = True       # do not launch the PICO robotics service
@@ -267,6 +269,8 @@ class IsaacXRoboToolkit:
         self._thread: threading.Thread | None = None
         self._body: np.ndarray | None = None
         self._body_ns = 0
+        self._stamp_ns = 0
+        self._controllers_ns = 0
         self._head: np.ndarray | None = None
         self._controllers: dict[str, np.ndarray | None] = {"left": None, "right": None}
         self._inputs: dict[str, dict[str, float] | None] = {"left": None, "right": None}
@@ -314,6 +318,12 @@ class IsaacXRoboToolkit:
             if body is not None:
                 self._body = body
                 self._body_ns = now
+            controllers_ok = head is not None and all(
+                self._controllers[side] is not None for side in ("left", "right"))
+            if controllers_ok:
+                self._controllers_ns = now
+            if body is not None or (controllers_ok and self._body is not None):
+                self._stamp_ns = max(now, self._stamp_ns + 1)
         if time.monotonic() - self._last_report > 5.0:
             self._last_report = time.monotonic()
             state = "body OK" if body is not None else "no body tracking yet"
@@ -333,9 +343,15 @@ class IsaacXRoboToolkit:
             return (self._head is not None and self._controllers["left"] is not None
                     and self._controllers["right"] is not None)
 
+    def controller_tracking_live(self) -> bool:
+        """Controllers + headset fresh (VR_3PT can run) after body tracking has started once."""
+        with self._lock:
+            return (self._body is not None and self._controllers_ns > 0
+                    and self._clock_ns() - self._controllers_ns < self._stale_ns)
+
     def get_time_stamp_ns(self) -> int:
         with self._lock:
-            return self._body_ns
+            return self._stamp_ns
 
     # --- poses -------------------------------------------------------------
     def get_body_joints_pose(self) -> list[list[float]]:

@@ -118,6 +118,11 @@ def is_direct_offline_vr() -> bool:
 def xr_tracking_data_available() -> bool:
     if is_direct_offline_vr():
         return bool(xrt.is_vr_3pt_data_available())
+    # Quest: VR_3PT runs on controllers + headset, so a body-tracking dropout must not stop
+    # the stream (body is still required once, to start)
+    live = getattr(xrt, "controller_tracking_live", None)
+    if getattr(xrt, "controller_3pt", False) and live is not None and live():
+        return True
     return bool(xrt.is_body_data_available())
 
 
@@ -901,6 +906,7 @@ class PicoReader:
         # Drops single-sample controller/headset glitches (Quest: ~1 m jumps lasting one frame)
         self._jump_filter = TrackingJumpFilter()
         self._last_good_3pt = None
+        self._controllers_lost_since = None
 
     def start(self):
         self._thread.start()
@@ -954,6 +960,11 @@ class PicoReader:
                     # three-point wrists/head from controllers + headset; the body skeleton
                     # still drives POSE mode.
                     if getattr(xrt, "controller_3pt", False) and xrt.controllers_valid():
+                        if self._controllers_lost_since is not None:
+                            lost_ms = (t_monotonic - self._controllers_lost_since) * 1000.0
+                            print(f"[PicoReader] controllers tracked again after {lost_ms:.0f} ms "
+                                  "(arms held at the last good pose meanwhile)")
+                            self._controllers_lost_since = None
                         poses = np.asarray(xrt.get_vr_3pt_poses(), dtype=np.float64)
                         if self._jump_filter.accept(poses[:, :3]):
                             sample["vr_3pt_pose_raw"] = _process_xrt_3pt_pose(
@@ -963,6 +974,13 @@ class PicoReader:
                         elif self._last_good_3pt is not None:
                             # Impossible jump (tracking glitch): keep the last good sample
                             sample["vr_3pt_pose_raw"], sample["headset_pose"] = self._last_good_3pt
+                    elif getattr(xrt, "controller_3pt", False) and self._last_good_3pt is not None:
+                        # Controller dropout: hold the last controller pose instead of
+                        # switching VR_3PT to the body skeleton (other calibration -> jump)
+                        if self._controllers_lost_since is None:
+                            self._controllers_lost_since = t_monotonic
+                            print("[PicoReader] controllers not tracked: holding the last good pose")
+                        sample["vr_3pt_pose_raw"], sample["headset_pose"] = self._last_good_3pt
                 with self._lock:
                     self._latest = sample
                 now = time.time()
@@ -2420,7 +2438,8 @@ def run_pico_manager(
         socket=socket,
         reader=reader,
         three_point=three_point,
-        poll_hz=20,
+        # 50 Hz like the bridge loop: at 20 Hz VR_3PT targets were a 50 ms staircase
+        poll_hz=50,
         zmq_feedback_host=zmq_feedback_host,
         zmq_feedback_port=zmq_feedback_port,
         speed_scale=planner_speed_scale,
