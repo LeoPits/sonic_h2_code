@@ -150,6 +150,8 @@ except ImportError:
     print("Warning: robot key-frame FK is unavailable (pyvista may not be installed).")
     get_robot_key_frame_poses = None
 
+from interface.teleop.vr3pt_shaping import NeckShaper, ReachClamp, hand_scale_from_env
+
 
 class LocomotionMode(IntEnum):
     """Locomotion mode enum for robot movement."""
@@ -1199,6 +1201,18 @@ class ThreePointPose:
         # Override robot q for FK during recalibration (e.g. measured joints for VR 3PT)
         self._override_robot_q: np.ndarray | None = None
 
+        # Third-person shaping of the targets ($QUEST_NECK, $QUEST_REACH_CLAMP; vr3pt_shaping.py)
+        self.neck_shaper = NeckShaper()
+        self.reach_clamp = ReachClamp()
+        self.hand_scale = hand_scale_from_env()
+        if self.reach_clamp.enabled and self.robot_profile != "g1":
+            print(f"[{log_prefix}] QUEST_REACH_CLAMP ignored: the reach sphere is G1 geometry")
+            self.reach_clamp.enabled = False
+        print(f"[{log_prefix}] VR_3PT neck: {self.neck_shaper.describe()}")
+        print(f"[{log_prefix}] VR_3PT reach clamp: {self.reach_clamp.describe()}")
+        print(f"[{log_prefix}] VR_3PT hand scale: {self.hand_scale:.2f} "
+              "(robot target motion per metre of your hand motion, G1 space)")
+
     @property
     def is_pending(self) -> bool:
         """Check if calibration is pending."""
@@ -1384,8 +1398,9 @@ class ThreePointPose:
         )
 
         # Compute position offsets: calibrated = neck_corrected - offset
-        self._calibration_lwrist_offset = lwrist_pos_corrected - robot_lwrist_pos
-        self._calibration_rwrist_offset = rwrist_pos_corrected - robot_rwrist_pos
+        # With QUEST_HAND_SCALE s: target = s * corrected - offset, equal to the FK now.
+        self._calibration_lwrist_offset = self.hand_scale * lwrist_pos_corrected - robot_lwrist_pos
+        self._calibration_rwrist_offset = self.hand_scale * rwrist_pos_corrected - robot_rwrist_pos
 
         # Compute orientation offsets.
         # legacy:  calibrated = rot_offset * neck_corrected (hand rotation axes are
@@ -1411,6 +1426,7 @@ class ThreePointPose:
             )
             if self._calibration_neck_tilt_inv is not None:
                 neck_rot_corrected = neck_rot_corrected * self._calibration_neck_tilt_inv
+            neck_rot_corrected = self.neck_shaper(neck_rot_corrected)
             self._calibration_neck_rot_offset = (
                 torso_rot * neck_rot_corrected.inv()
             )
@@ -1444,6 +1460,7 @@ class ThreePointPose:
         neck_rot_corrected = calib_inv_rot * neck_rot
         if self._calibration_neck_tilt_inv is not None:
             neck_rot_corrected = neck_rot_corrected * self._calibration_neck_tilt_inv
+        neck_rot_corrected = self.neck_shaper(neck_rot_corrected)
         if self._calibration_neck_rot_offset is not None:
             neck_rot_corrected = self._calibration_neck_rot_offset * neck_rot_corrected
         calibrated[2, 3:] = neck_rot_corrected.as_quat(scalar_first=True)
@@ -1451,12 +1468,16 @@ class ThreePointPose:
         # Wrist positions: rotate by neck inverse, then subtract offset
         if self._calibration_lwrist_offset is not None:
             calibrated[0, :3] = (
-                calib_inv_rot.apply(vr_3pt_pose[0, :3]) - self._calibration_lwrist_offset
+                self.hand_scale * calib_inv_rot.apply(vr_3pt_pose[0, :3])
+                - self._calibration_lwrist_offset
             )
         if self._calibration_rwrist_offset is not None:
             calibrated[1, :3] = (
-                calib_inv_rot.apply(vr_3pt_pose[1, :3]) - self._calibration_rwrist_offset
+                self.hand_scale * calib_inv_rot.apply(vr_3pt_pose[1, :3])
+                - self._calibration_rwrist_offset
             )
+        calibrated[0, :3] = self.reach_clamp("left", calibrated[0, :3])
+        calibrated[1, :3] = self.reach_clamp("right", calibrated[1, :3])
 
         # Wrist orientations: rot_offset * (neck_inv * current)
         if self._calibration_lwrist_rot_offset is not None:
@@ -2245,6 +2266,11 @@ class PlannerStreamer:
                             f"wrist_mid_xyz={np.round(wrist_midpoint, 3).tolist()} "
                             f"neck_xyz={np.round(vr_3pt_pose[2, :3], 3).tolist()} "
                             f"neck_rpy_deg={np.round(neck_rpy_deg, 1).tolist()}"
+                            + (
+                                " clamp_cm="
+                                f"{[round(100 * self.three_point.reach_clamp.last_excess[s], 1) for s in ('left', 'right')]}"
+                                if self.three_point.reach_clamp.enabled else ""
+                            )
                         )
                         self.last_vr_diag_report = diag_now
 

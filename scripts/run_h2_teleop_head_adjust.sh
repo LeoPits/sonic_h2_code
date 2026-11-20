@@ -13,6 +13,8 @@ case "$ROLE" in
   quest-check) exec "$ROOT/.venv_quest/bin/python" -m interface.teleop.xr.isaac_xrt "$@" ;;
   deploy) exec bash "$ROOT/scripts/run_sonic_h2_runtime.sh" real "$@" ;;
   bridge) exec "$TELEOP_PYTHON" -m interface.teleop.bridge "$@" ;;
+  # Read-only VR_3PT diagnostics (runtime state + Quest packets -> JSON lines); needs Pinocchio
+  diag) exec "$ROOT/.venv_quest/bin/python" -m interface.teleop.teleop_diag "$@" ;;
   planner) exec bash "$ROOT/scripts/run_planner.sh" --publish-only "$@" ;;
   pico|quest)
     PYTHON="$ROOT/.venv_teleop/bin/python"; SOURCE=()
@@ -28,5 +30,5 @@ case "$ROLE" in
       --head-stick-deadzone "$HEAD_STICK_DEADZONE")
     if [[ "${1:-}" == --print-command ]]; then printf '%q ' "${COMMAND[@]}"; printf '\n'; exit 0; fi
     exec "${COMMAND[@]}" "$@" ;;
-  *) echo "Usage: $0 {pico|quest|quest-check|bridge|planner|deploy} [options]" >&2; exit 2 ;;
+  *) echo "Usage: $0 {pico|quest|quest-check|bridge|diag|planner|deploy} [options]" >&2; exit 2 ;;
 esac
