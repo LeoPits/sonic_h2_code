@@ -115,13 +115,18 @@ inline std::optional<HandClosure> SplitClosureFromDex3Target(
 }
 
 // Inspire order: pinky, ring, middle, index, thumb_bend, thumb_rotate.
+// Split control: the trigger (fingers closure) closes the four fingers AND bends
+// the thumb; the grip (thumb closure) only rotates the thumb, from its open-pose
+// rotation (e.g. out of the palm) to its closed-pose one (e.g. opposing the index).
+// The operator picks the thumb position with the grip, then closes with the trigger.
+// Legacy targets have fingers == thumb, so they give the uniform target unchanged.
 inline InspireTarget SplitTarget(
     const HandClosure& closure,
     double max_close_ratio) {
   const double ratio = std::clamp(max_close_ratio, 0.2, 1.0);
   const double fingers = 1.0 - ratio * std::clamp(closure.fingers, 0.0, 1.0);
-  const double thumb = 1.0 - ratio * std::clamp(closure.thumb, 0.0, 1.0);
-  return {fingers, fingers, fingers, fingers, thumb, thumb};
+  const double thumb_rotate = 1.0 - ratio * std::clamp(closure.thumb, 0.0, 1.0);
+  return {fingers, fingers, fingers, fingers, fingers, thumb_rotate};
 }
 
 inline InspireTarget UniformTarget(double closure, double max_close_ratio) {

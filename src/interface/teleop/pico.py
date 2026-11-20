@@ -748,14 +748,14 @@ def compute_from_body_poses(
 
 
 # legacy: trigger > 0.5 closes the whole hand (IK solver); split: trigger -> fingers,
-# grip -> thumb, both proportional. See hand_trigger_control.py.
+# grip -> thumb (rotation on the Inspire hands, see inspire_hands.hpp), both proportional. See hand_trigger_control.py.
 HAND_CONTROL_MODE = hand_control_mode()
 
 
 def init_hand_ik_solvers():
     """Initialize hand IK solvers if available."""
     if HAND_CONTROL_MODE == "split":
-        print("Hand control: split (trigger = fingers, grip = thumb, proportional)")
+        print("Hand control: split (grip = thumb position, trigger = fingers + thumb bend, proportional)")
     else:
         print("Hand control: legacy (trigger > 0.5 closes the whole hand)")
     if G1GripperInverseKinematicsSolver is not None:

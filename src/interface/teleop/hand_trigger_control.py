@@ -4,8 +4,11 @@ QUEST_HAND_CONTROL selects how the controllers drive the hands:
 
 * ``legacy`` (default, upstream): trigger > 0.5 closes the whole hand (fingers and thumb)
   through the Dex3 IK solver; the grip button is ignored. Open/closed only.
-* ``split``: the trigger (index finger) closes the four fingers and the grip (middle
-  finger) closes the thumb, both proportionally to how far they are pressed.
+* ``split``: the grip (middle finger) chooses where the thumb sits and the trigger
+  (index finger) closes the hand, both proportionally. On the Inspire hands the runtime
+  maps trigger -> four fingers + thumb bend, grip -> thumb rotation only (from the
+  bridge's open-pose rotation to its closed-pose one, e.g. out of the palm -> opposing
+  the index), see SplitTarget in inspire_hands.hpp.
 
 The split target lies on the same segment as the legacy one: fingers = trigger x the
 closed reference, thumb = grip x the closed reference. With both fully pressed it equals

@@ -85,12 +85,12 @@ TEST(InspireHands, SplitTargetDrivesFingersAndThumbIndependently) {
   EXPECT_NEAR(split->fingers, 0.8, 1e-12);
   EXPECT_NEAR(split->thumb, 0.25, 1e-12);
 
+  // Trigger: four fingers + thumb bend. Grip: thumb rotation only.
   const auto inspire = inspire_hand_control::SplitTarget(*split, 1.0);
-  for (std::size_t i = 0; i < 4; ++i) EXPECT_NEAR(inspire[i], 0.2, 1e-12);
-  EXPECT_NEAR(inspire[4], 0.75, 1e-12);
+  for (std::size_t i = 0; i < 5; ++i) EXPECT_NEAR(inspire[i], 0.2, 1e-12);
   EXPECT_NEAR(inspire[5], 0.75, 1e-12);
 
-  // Thumb only (grip pressed, trigger released): fingers stay open.
+  // Grip only (trigger released): fingers and thumb bend stay open, the thumb rotates.
   Dex3Target thumb_only{};
   for (std::size_t i = 0; i < 3; ++i) thumb_only[i] = reference[i];
   const auto thumb =
@@ -113,8 +113,8 @@ TEST(InspireHands, GripAloneBlocksArmingUntilReleased) {
   EXPECT_TRUE(gate.Snapshot().left_armed);
   gate.Update(true, grip_only, false, open, 1.0, true);
   const auto left = gate.Snapshot().left;
-  for (std::size_t i = 0; i < 4; ++i) EXPECT_NEAR(left[i], 1.0, 1e-12);
-  EXPECT_NEAR(left[4], 0.0, 1e-12);
+  // Grip alone: fingers and thumb bend stay open, only the thumb rotation moves.
+  for (std::size_t i = 0; i < 5; ++i) EXPECT_NEAR(left[i], 1.0, 1e-12);
   EXPECT_NEAR(left[5], 0.0, 1e-12);
 }
 
