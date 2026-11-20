@@ -45,6 +45,7 @@ from interface.math.torch_transform import (
 from interface.teleop.h2_vr3pt_kinematics import (
     h2_configuration_from_g1_compatible_feedback,
 )
+from interface.teleop.squat_height import HeadsetSquatHeight
 from interface.teleop.hand_trigger_control import hand_control_mode, split_hand_target
 from interface.teleop.head_pose_command import HeadPoseCommandTracker, HeadPitchJoystick, FixedHeadPose
 from interface.teleop.manager_state_rate import ManagerStateRateLimiter
@@ -1995,6 +1996,7 @@ class PlannerStreamer:
         speed_scale: float = DEFAULT_PLANNER_SPEED_SCALE,
         max_speed: float = DEFAULT_PLANNER_MAX_SPEED,
         modes: list[int] | None = None,
+        allow_height: bool = False,
     ):
         self.socket = socket
         self.reader = reader
@@ -2024,6 +2026,17 @@ class PlannerStreamer:
         self.last_send = time.time()
         self.last_xrt_timestamp = None
         self.last_vr_diag_report = 0.0
+        # Simulation only (--planner-allow-height): in Squat the pelvis follows the headset height
+        self.squat_height = HeadsetSquatHeight() if allow_height else None
+        self.last_height_report = 0.0
+        # VR_3PT targets are relative to the robot pelvis: when the squat lowers the pelvis,
+        # the same operator hand pose would be counted twice. Pelvis drop at the VR_3PT entry
+        # (= calibration) and the stream mode of the previous tick, to compensate it.
+        self.vr3pt_entry_pelvis_drop = 0.0
+        self.prev_stream_mode = None
+        if self.squat_height is not None:
+            print("[PlannerLoop] Squat from the headset (simulation only): standing still, crouch "
+                  "> 25 cm -> squat, back within 10 cm -> standing; mode 4 also follows the head")
 
         # Hand IK solvers for Trigger-controlled hand open/close in planner modes
         self.left_hand_ik_solver, self.right_hand_ik_solver = init_hand_ik_solvers()
@@ -2235,12 +2248,60 @@ class PlannerStreamer:
                         )
                         self.last_vr_diag_report = diag_now
 
+            height = -1.0
+            if self.squat_height is not None:
+                head_sample = self.reader.get_latest()
+                head_pose = head_sample.get("headset_pose") if head_sample else None
+                # XRT is y-up: robot z = XRT y
+                head_height = (float(head_pose[1])
+                               if head_pose is not None and len(head_pose) >= 3 else None)
+                if self.squat_height.set_standing(head_height):
+                    print(f"[Height] standing reference: headset at {head_height:.2f} m "
+                          "(stand straight at A+B+X+Y)")
+                manual = self.mode == LocomotionMode.IDLE_SQUAT
+                was_auto = self.squat_height.auto
+                # Auto squat: standing still in IDLE / slow walk and the head goes down
+                auto = (not manual
+                        and self.mode in (LocomotionMode.IDLE, LocomotionMode.SLOW_WALK)
+                        and self.squat_height.wants_auto_squat(head_height, raw_mag < JOYSTICK_DEADZONE))
+                self.squat_height.auto = auto      # not evaluated (mode 4 / other gait) = off
+                if auto != was_auto:
+                    drop = self.squat_height.head_drop(head_height)
+                    drop_text = f"{drop * 100:+.0f} cm" if drop is not None else "n/a"
+                    print(f"[Height] auto squat {'ON' if auto else 'OFF'} (head drop {drop_text})")
+                squat = manual or auto
+                if squat and (auto or mode_to_send == LocomotionMode.IDLE):
+                    # Hold the squat with the stick released (like the keyboard planner);
+                    # auto squat ignores the stick (no walking while crouched)
+                    mode_to_send, speed = LocomotionMode.IDLE_SQUAT, 0.0
+                    if auto:
+                        movement = [0.0, 0.0, 0.0]
+                height = self.squat_height.update(squat, head_height)
+                if vr_3pt_position is not None:
+                    if self.prev_stream_mode != StreamMode.PLANNER_VR_3PT:
+                        self.vr3pt_entry_pelvis_drop = self.squat_height.pelvis_drop()
+                    lift = self.squat_height.pelvis_drop() - self.vr3pt_entry_pelvis_drop
+                    # rows: left wrist, right wrist, neck (x, y, z each): raise z by the pelvis drop
+                    for k in (2, 5, 8):
+                        vr_3pt_position[k] += lift
+                now_report = time.time()
+                if squat and now_report - self.last_height_report >= 1.0:
+                    drop = self.squat_height.head_drop(head_height)
+                    drop_text = f"{drop * 100:+.0f} cm" if drop is not None else "n/a"
+                    lift_text = ""
+                    if vr_3pt_position is not None:
+                        lift = self.squat_height.pelvis_drop() - self.vr3pt_entry_pelvis_drop
+                        lift_text = f", VR_3PT targets {lift * 100:+.0f} cm"
+                    print(f"[Height] head drop {drop_text} -> pelvis {height:.2f} m{lift_text}")
+                    self.last_height_report = now_report
+
+            self.prev_stream_mode = stream_mode
             msg = build_planner_message(
                 mode_to_send.value,
                 movement,
                 facing,
                 speed=speed,
-                height=-1.0,
+                height=height,
                 upper_body_position=upper_body_position,
                 upper_body_blend=upper_body_blend,
                 left_hand_position=left_hand_position,
@@ -2385,6 +2446,7 @@ def run_pico_manager(
     planner_speed_scale: float = DEFAULT_PLANNER_SPEED_SCALE,
     planner_max_speed: float = DEFAULT_PLANNER_MAX_SPEED,
     planner_modes: list[int] | None = None,
+    planner_allow_height: bool = False,
     offline_auto_pose: bool = False,
     offline_auto_vr3pt: bool = False,
     vr3pt_robot_profile: str = "g1",
@@ -2464,6 +2526,7 @@ def run_pico_manager(
         speed_scale=planner_speed_scale,
         max_speed=planner_max_speed,
         modes=planner_modes,
+        allow_height=planner_allow_height,
     )
     head_pose_streamer = HeadPoseStreamer(socket=socket, reader=reader,
                                           pitch_joystick=head_pitch_joystick)
@@ -2995,6 +3058,11 @@ if __name__ == "__main__":
         ),
     )
     parser.add_argument(
+        "--planner-allow-height",
+        action="store_true",
+        help="Simulation only: in Squat (mode 4) the pelvis height follows the headset height",
+    )
+    parser.add_argument(
         "--planner-modes",
         type=lambda v: [int(x) for x in v.split(",") if x.strip()],
         default=None,
@@ -3101,6 +3169,7 @@ if __name__ == "__main__":
             planner_speed_scale=args.planner_speed_scale,
             planner_max_speed=args.planner_max_speed,
             planner_modes=args.planner_modes,
+            planner_allow_height=args.planner_allow_height,
             offline_auto_pose=args.offline_auto_pose,
             offline_auto_vr3pt=args.offline_auto_vr3pt,
             vr3pt_robot_profile=args.vr3pt_robot_profile,
