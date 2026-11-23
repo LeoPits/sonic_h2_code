@@ -6,6 +6,7 @@ Listens to the runtime state (PUB :5559) and to the Quest manager packets (PUB :
   t          unix time
   vr         1 when the packet carries VR_3PT targets (else only robot state is logged)
   mode, speed  planner gait and stick speed sent by the Quest manager
+  facing_yaw  commanded facing direction (deg, right stick turns it); since 2026-11-23
   pelvis_rpy  pelvis IMU (lowstate imu_state) roll, pitch, yaw (deg); pitch > 0 = leaning forward
   legs_dq    RMS of the 12 leg joint velocities (rad/s): steps and balance corrections
   pelvis_feet  pelvis position over the middle of the feet (cm, gravity-levelled, pelvis
@@ -144,6 +145,9 @@ def main(argv=None):
                 if packet is not None and now - packet_at < 0.25:
                     row["mode"] = int(packet["mode"][0])
                     row["speed"] = round(float(packet.get("speed", [-1])[0]), 2)
+                    if "facing" in packet:
+                        fx, fy = (float(v) for v in np.asarray(packet["facing"]).reshape(-1)[:2])
+                        row["facing_yaw"] = round(float(np.degrees(np.arctan2(fy, fx))), 1)
                     if "vr_position" in packet:
                         tgt = packet["vr_position"].reshape(3, 3)
                         row.update(vr=1, tgt_l=_r(tgt[0]), tgt_r=_r(tgt[1]),
