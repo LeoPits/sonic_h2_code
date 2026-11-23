@@ -151,6 +151,7 @@ except ImportError:
     get_robot_key_frame_poses = None
 
 from interface.teleop.vr3pt_shaping import NeckShaper, ReachClamp, hand_scale_from_env
+from interface.teleop.wrist_pivot import WristPivot
 
 
 class LocomotionMode(IntEnum):
@@ -1205,6 +1206,11 @@ class ThreePointPose:
         self.neck_shaper = NeckShaper()
         self.reach_clamp = ReachClamp()
         self.hand_scale = hand_scale_from_env()
+        # $QUEST_WRIST_PIVOT: controller samples use the operator's wrist as the hand point and
+        # the palm target follows the hand rotation like a robot wrist turning in place.
+        self.wrist_pivot = WristPivot()
+        self._pivot_sample = False  # the sample being processed went through the pivot
+        self._calibration_pivot = False  # the wrist calibration was captured with the pivot
         if self.reach_clamp.enabled and self.robot_profile != "g1":
             print(f"[{log_prefix}] QUEST_REACH_CLAMP ignored: the reach sphere is G1 geometry")
             self.reach_clamp.enabled = False
@@ -1212,6 +1218,7 @@ class ThreePointPose:
         print(f"[{log_prefix}] VR_3PT reach clamp: {self.reach_clamp.describe()}")
         print(f"[{log_prefix}] VR_3PT hand scale: {self.hand_scale:.2f} "
               "(robot target motion per metre of your hand motion, G1 space)")
+        print(f"[{log_prefix}] VR_3PT wrist pivot: {self.wrist_pivot.describe()}")
 
     @property
     def is_pending(self) -> bool:
@@ -1243,6 +1250,7 @@ class ThreePointPose:
         """
         # Extract raw 3-point pose from SMPL
         vr_3pt_pose_raw = _process_3pt_pose(smpl_pose_np)
+        self._pivot_sample = False
 
         return self._process_vr_pose(vr_3pt_pose_raw, smpl_joints_local=smpl_joints_local)
 
@@ -1253,7 +1261,15 @@ class ThreePointPose:
             raise ValueError(
                 f"direct VR three-point pose must have shape (3, 7), got {vr_3pt_pose_raw.shape}"
             )
+        vr_3pt_pose_raw = self._controller_hand_points(vr_3pt_pose_raw)
         return self._process_vr_pose(vr_3pt_pose_raw)
+
+    def _controller_hand_points(self, vr_3pt_pose_raw: np.ndarray) -> np.ndarray:
+        """Controller samples: grip -> operator wrist when $QUEST_WRIST_PIVOT is on."""
+        self._pivot_sample = self.wrist_pivot.enabled
+        if not self._pivot_sample:
+            return vr_3pt_pose_raw
+        return self.wrist_pivot.to_wrist(vr_3pt_pose_raw).astype(np.float32)
 
     def _process_vr_pose(
         self,
@@ -1288,6 +1304,7 @@ class ThreePointPose:
         Operator should be in zero-reference pose when calling this."""
         try:
             vr_3pt_pose_raw = _process_3pt_pose(body_poses_np)
+            self._pivot_sample = False
             self._override_robot_q = (
                 None
                 if self.robot_profile == "h2-native"
@@ -1314,6 +1331,7 @@ class ThreePointPose:
                 raise ValueError(
                     f"direct VR three-point pose must have shape (3, 7), got {vr_3pt_pose_raw.shape}"
                 )
+            vr_3pt_pose_raw = self._controller_hand_points(vr_3pt_pose_raw)
             self._override_robot_q = (
                 None
                 if self.robot_profile == "h2-native"
@@ -1390,6 +1408,13 @@ class ThreePointPose:
 
         robot_lwrist_pos = robot_poses["left_wrist"]["position"]
         robot_rwrist_pos = robot_poses["right_wrist"]["position"]
+        # Wrist pivot: the operator's wrist maps onto the robot wrist_yaw_link origin; the palm
+        # offset is added back in _apply_calibration, rotated with the hand target.
+        self._calibration_pivot = self._pivot_sample
+        if self._calibration_pivot:
+            origins = get_robot_key_frame_poses(self._robot_model, q=robot_q, apply_offset=False)
+            robot_lwrist_pos = origins["left_wrist"]["position"]
+            robot_rwrist_pos = origins["right_wrist"]["position"]
         robot_lwrist_rot = sRot.from_quat(
             robot_poses["left_wrist"]["orientation_wxyz"], scalar_first=True
         )
@@ -1476,8 +1501,6 @@ class ThreePointPose:
                 self.hand_scale * calib_inv_rot.apply(vr_3pt_pose[1, :3])
                 - self._calibration_rwrist_offset
             )
-        calibrated[0, :3] = self.reach_clamp("left", calibrated[0, :3])
-        calibrated[1, :3] = self.reach_clamp("right", calibrated[1, :3])
 
         # Wrist orientations: rot_offset * (neck_inv * current)
         if self._calibration_lwrist_rot_offset is not None:
@@ -1492,6 +1515,18 @@ class ThreePointPose:
                   if self.calib_mode == "heading"
                   else self._calibration_rwrist_rot_offset * rw_corrected)
             calibrated[1, 3:] = rw.as_quat(scalar_first=True)
+
+        # Wrist pivot: the calibrated point is the robot wrist; the palm target turns with the hand.
+        if self._calibration_pivot:
+            for row, side, pos_offset, rot_offset in (
+                (0, "left", self._calibration_lwrist_offset, self._calibration_lwrist_rot_offset),
+                (1, "right", self._calibration_rwrist_offset, self._calibration_rwrist_rot_offset),
+            ):
+                if pos_offset is not None and rot_offset is not None:
+                    hand_rot = sRot.from_quat(calibrated[row, 3:].astype(np.float64), scalar_first=True)
+                    calibrated[row, :3] = WristPivot.palm_from_wrist(side, calibrated[row, :3], hand_rot)
+        calibrated[0, :3] = self.reach_clamp("left", calibrated[0, :3])
+        calibrated[1, :3] = self.reach_clamp("right", calibrated[1, :3])
 
         # Neck position via robot torso origin + the training-time local offset.
         neck_z = sRot.from_quat(calibrated[2, 3:], scalar_first=True).apply([0, 0, 1])
