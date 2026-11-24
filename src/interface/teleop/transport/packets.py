@@ -89,6 +89,7 @@ def build_planner_message(
     vr_3pt_orientation: Sequence[float] | None = None,
     vr_3pt_compliance: Sequence[float] | None = None,
     upper_body_blend: float | None = None,
+    ik_target: Sequence[float] | None = None,
 ) -> bytes:
     """
     Assemble a 'planner' topic message:
@@ -171,6 +172,13 @@ def build_planner_message(
     if vr_3pt_compliance is not None:
         fields.append({"name": "vr_compliance", "dtype": "f32", "shape": [len(vr_3pt_compliance)]})
         for value in vr_3pt_compliance:
+            payload += struct.pack("<f", float(value))
+
+    # QUEST_ARMS=ik, diagnostics only (teleop_diag): the hand targets the IK was given,
+    # left pos(3) quat wxyz(4), right pos(3) quat(4), H2 pelvis frame. The bridge ignores it.
+    if ik_target is not None:
+        fields.append({"name": "ik_target", "dtype": "f32", "shape": [len(ik_target)]})
+        for value in ik_target:
             payload += struct.pack("<f", float(value))
 
     header = _build_header(fields, version=1, count=1)

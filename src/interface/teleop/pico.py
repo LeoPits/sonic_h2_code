@@ -152,6 +152,13 @@ except ImportError:
 
 from interface.teleop.vr3pt_shaping import NeckShaper, ReachClamp, hand_scale_from_env
 from interface.teleop.wrist_pivot import WristPivot
+from interface.teleop.arm_ik import (
+    ArmIK,
+    SkeletonUpperBody,
+    arms_mode_from_env,
+    upper_from_feedback,
+    waist_mode_from_env,
+)
 
 
 class LocomotionMode(IntEnum):
@@ -1230,6 +1237,13 @@ class ThreePointPose:
         """Check if calibration has been captured."""
         return self._calibration_neck_quat_inv is not None
 
+    @property
+    def operator_frame_inv(self) -> sRot | None:
+        """Rotation from robot-axis XR directions to the calibrated operator frame."""
+        if self._calibration_neck_quat_inv is None:
+            return None
+        return sRot.from_quat(self._calibration_neck_quat_inv, scalar_first=True)
+
     def process_smpl_pose(
         self,
         smpl_pose_np: np.ndarray,
@@ -2107,6 +2121,23 @@ class PlannerStreamer:
         self.exit_ramp_upper: np.ndarray | None = None
         self.exit_ramp_start = 0.0
         print(f"[PlannerLoop] VR_3PT exit ramp: {self.vr3pt_exit_ramp_s:.1f} s")
+        # $QUEST_ARMS=ik: in VR_3PT the arm joints come from IK (hand pose from the controllers,
+        # elbow swivel from the Meta skeleton) and go to the robot encoder over the planner legs.
+        self.arms_mode = arms_mode_from_env()
+        self.arm_ik = None
+        self.skeleton_upper = None
+        self.last_ik_time = None
+        self.last_ik_report = 0.0
+        if self.arms_mode == "ik":
+            if self.three_point.robot_profile != "g1":
+                raise ValueError("QUEST_ARMS=ik needs --vr3pt-robot-profile g1: the selector-3 "
+                                 "encoder reads G1 joint angles, so the IK solves the G1")
+            self.arm_ik = ArmIK("g1")
+            self.skeleton_upper = SkeletonUpperBody(waist_mode=waist_mode_from_env())
+            print(f"[PlannerLoop] VR_3PT arms: IK joint reference (selector 3), waist "
+                  f"{self.skeleton_upper.waist_mode}")
+        else:
+            print("[PlannerLoop] VR_3PT arms: 3 points (hybrid encoder, upstream)")
 
     def start_vr3pt_exit_ramp(self):
         """Hold the measured upper body, then blend it into the planner pose over the ramp."""
@@ -2154,8 +2185,9 @@ class PlannerStreamer:
         This prevents sudden jumps when entering VR 3PT mode from PLANNER mode.
         """
         self.feedback_reader.poll_feedback(timeout_ms=500)
-        if self.feedback_reader.full_body_q_measured is not None:
-            self.three_point.reset_with_measured_q(self.feedback_reader.full_body_q_measured)
+        measured = self.feedback_reader.full_body_q_measured
+        if measured is not None:
+            self.three_point.reset_with_measured_q(measured)
             print("[PlannerLoop] VR 3PT recalibration scheduled with measured robot pose")
         else:
             print(
@@ -2163,6 +2195,11 @@ class PlannerStreamer:
                 f"using default {self.three_point.robot_profile} q as fallback"
             )
             self.three_point.reset_with_default_q()
+        if self.arm_ik is not None:
+            # Warm start at the measured arms: the targets equal their FK now, so no jump.
+            self.arm_ik.reset(upper_from_feedback(measured, "g1") if measured is not None else None)
+            self.skeleton_upper.reset()
+            self.last_ik_time = None
 
     def update_gait_mode(self, a_pressed, b_pressed, x_pressed, y_pressed) -> None:
         """A+B => next gait, X+Y => previous gait.
@@ -2195,6 +2232,27 @@ class PlannerStreamer:
                 print(f"[PlannerLoop] Mode -> {self.mode.value}: {self.mode.name}")
         self.prev_ab = ab_now
         self.prev_xy = xy_now
+
+    def _ik_arms(self, vr_3pt_position, vr_3pt_orientation, sample):
+        """QUEST_ARMS=ik: 17 waist + arm angles (UPPER order) and their velocity."""
+        now = time.monotonic()
+        dt = self.dt if self.last_ik_time is None else now - self.last_ik_time
+        self.last_ik_time = now
+        pos = np.asarray(vr_3pt_position, dtype=np.float64).reshape(3, 3)
+        quat = np.asarray(vr_3pt_orientation, dtype=np.float64).reshape(3, 4)
+        targets = {"left": (pos[0], quat[0]), "right": (pos[1], quat[1])}
+        body = sample.get("body_poses_np") if sample is not None else None
+        hints, waist = self.skeleton_upper.update(body, self.three_point.operator_frame_inv)
+        upper, velocity = self.arm_ik.solve(targets, dt, waist=waist, elbow_hints=hints)
+        if now - self.last_ik_report >= 0.5:
+            self.last_ik_report = now
+            res = self.arm_ik.residual
+            waist_deg = np.degrees(upper[:3])
+            print("[ArmIK] residual L %.1f cm %.0f deg, R %.1f cm %.0f deg | waist y/r/p %s deg"
+                  " | elbow hints %s" % (100 * res["left"][0], res["left"][1],
+                                         100 * res["right"][0], res["right"][1],
+                                         np.round(waist_deg, 1).tolist(), sorted(hints)))
+        return upper.astype(np.float32).tolist(), velocity.astype(np.float32).tolist()
 
     def run_once(self, stream_mode: StreamMode):
         """Execute one iteration of the planner control loop."""
@@ -2275,8 +2333,10 @@ class PlannerStreamer:
             vr_3pt_position = None
             vr_3pt_orientation = None
             vr_3pt_compliance = None
+            vr_sample = None
             if stream_mode == StreamMode.PLANNER_VR_3PT:
                 sample = self.reader.get_latest()
+                vr_sample = sample
                 if sample is not None:
                     if "vr_3pt_pose_raw" in sample:
                         vr_3pt_pose = self.three_point.process_vr_pose(
@@ -2357,6 +2417,21 @@ class PlannerStreamer:
                     self.last_height_report = now_report
 
             self.prev_stream_mode = stream_mode
+            upper_body_velocity = None
+            ik_target = None
+            if self.arm_ik is not None and vr_3pt_position is not None:
+                upper_body_position, upper_body_velocity = self._ik_arms(
+                    vr_3pt_position, vr_3pt_orientation, vr_sample)
+                upper_body_blend = 0.0
+                ik_target = (list(vr_3pt_position[0:3]) + list(vr_3pt_orientation[0:4])
+                             + list(vr_3pt_position[3:6]) + list(vr_3pt_orientation[4:8]))
+                # No 3 points: the bridge sends a g1 reference with these arms (selector 3).
+                vr_3pt_position = vr_3pt_orientation = None
+            elif self.arm_ik is not None and stream_mode == StreamMode.PLANNER_VR_3PT:
+                # No Quest sample this tick: hold the last IK arms, never the planner's.
+                upper_body_position = self.arm_ik.upper_angles().astype(np.float32).tolist()
+                upper_body_velocity = [0.0] * len(upper_body_position)
+                upper_body_blend = 0.0
             msg = build_planner_message(
                 mode_to_send.value,
                 movement,
@@ -2364,7 +2439,9 @@ class PlannerStreamer:
                 speed=speed,
                 height=height,
                 upper_body_position=upper_body_position,
+                upper_body_velocity=upper_body_velocity,
                 upper_body_blend=upper_body_blend,
+                ik_target=ik_target,
                 left_hand_position=left_hand_position,
                 right_hand_position=right_hand_position,
                 vr_3pt_position=vr_3pt_position,
