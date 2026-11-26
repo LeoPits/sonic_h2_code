@@ -70,3 +70,35 @@ def test_missing_headset_holds_and_never_sends_minus_one_in_squat():
     held = control.update(True, 1.60)
     assert control.update(True, math.nan) == pytest.approx(held)
     assert control.wants_auto_squat(None, True) is False
+
+
+def test_min_height_limits_the_depth():
+    control = standing_at(1.70, smoothing=1.0, min_height=0.45)
+    assert control.update(True, 1.00) == pytest.approx(0.45)    # 70 cm down: stops at 0.45
+    assert control.update(True, 1.50) == pytest.approx(0.60)    # above the limit: follows
+
+
+def test_scale_maps_a_smaller_pelvis_drop():
+    control = standing_at(1.70, smoothing=1.0, scale=0.6)
+    assert control.update(True, 1.44) == pytest.approx(HEIGHT_STANDING - 0.6 * 0.26)
+
+
+def test_from_env_defaults_and_overrides(monkeypatch):
+    for name in ("QUEST_SQUAT_SCALE", "QUEST_SQUAT_MIN", "QUEST_SQUAT_ENTER_CM", "QUEST_SQUAT_EXIT_CM"):
+        monkeypatch.delenv(name, raising=False)
+    control = HeadsetSquatHeight.from_env()
+    assert (control.scale, control.min_height) == (1.0, pytest.approx(0.45))
+    assert (control.enter, control.exit) == (pytest.approx(0.25), pytest.approx(0.10))
+    monkeypatch.setenv("QUEST_SQUAT_SCALE", "0.6")
+    monkeypatch.setenv("QUEST_SQUAT_MIN", "0.5")
+    monkeypatch.setenv("QUEST_SQUAT_ENTER_CM", "30")
+    monkeypatch.setenv("QUEST_SQUAT_EXIT_CM", "12")
+    control = HeadsetSquatHeight.from_env()
+    assert (control.scale, control.min_height) == (0.6, 0.5)
+    assert (control.enter, control.exit) == (pytest.approx(0.30), pytest.approx(0.12))
+
+
+@pytest.mark.parametrize("kwargs", [{"min_height": 0.2}, {"min_height": 0.8}, {"scale": 0.0}])
+def test_invalid_settings_are_rejected(kwargs):
+    with pytest.raises(ValueError):
+        HeadsetSquatHeight(**kwargs)

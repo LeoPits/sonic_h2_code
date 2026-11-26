@@ -2097,7 +2097,7 @@ class PlannerStreamer:
         self.last_xrt_timestamp = None
         self.last_vr_diag_report = 0.0
         # Simulation only (--planner-allow-height): in Squat the pelvis follows the headset height
-        self.squat_height = HeadsetSquatHeight() if allow_height else None
+        self.squat_height = HeadsetSquatHeight.from_env() if allow_height else None
         self.last_height_report = 0.0
         # VR_3PT targets are relative to the robot pelvis: when the squat lowers the pelvis,
         # the same operator hand pose would be counted twice. Pelvis drop at the VR_3PT entry
@@ -2105,8 +2105,8 @@ class PlannerStreamer:
         self.vr3pt_entry_pelvis_drop = 0.0
         self.prev_stream_mode = None
         if self.squat_height is not None:
-            print("[PlannerLoop] Squat from the headset (simulation only): standing still, crouch "
-                  "> 25 cm -> squat, back within 10 cm -> standing; mode 4 also follows the head")
+            print("[PlannerLoop] Squat from the headset (simulation only): standing still, "
+                  f"{self.squat_height.describe()}; mode 4 also follows the head")
 
         # Hand IK solvers for Trigger-controlled hand open/close in planner modes
         self.left_hand_ik_solver, self.right_hand_ik_solver = init_hand_ik_solvers()

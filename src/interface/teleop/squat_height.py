@@ -16,21 +16,33 @@ with the head pitched 20-37 deg down, real squats by 40-66 cm; 12 cm also caught
   so it does not flicker; touching the stick, e.g. the VR_3PT click, does not end it);
 * in Squat (auto, or mode 4 chosen with A+B) the pelvis goes down as much as the head
   (``scale`` x the drop), clamped to the range and low-pass filtered. Outside Squat: -1, as before.
+
+Launcher settings (``from_env``): QUEST_SQUAT_SCALE (1.0), QUEST_SQUAT_MIN (0.45 m: on 2026-11-26
+in sim the H2 feet slid on the floor below ~0.45), QUEST_SQUAT_ENTER_CM (25), QUEST_SQUAT_EXIT_CM (10).
 """
 
 from __future__ import annotations
 
 import math
+import os
 
 HEIGHT_STANDING = 0.80
-HEIGHT_MIN = 0.30
+HEIGHT_MIN = 0.30           # planner's deepest Squat height
+DEFAULT_MIN = 0.45          # launcher default: the H2 feet slid below ~0.45 in sim (2026-11-26)
+
+
+def _env_float(name: str, default: float) -> float:
+    value = os.environ.get(name, "")
+    return float(value) if value.strip() else default
 
 
 class HeadsetSquatHeight:
     def __init__(self, scale: float = 1.0, smoothing: float = 0.1,
-                 enter: float = 0.25, exit: float = 0.10):
-        if not (math.isfinite(scale) and scale > 0.0):
-            raise ValueError("scale must be positive")
+                 enter: float = 0.25, exit: float = 0.10, min_height: float = HEIGHT_MIN):
+        if not (math.isfinite(scale) and 0.1 <= scale <= 2.0):
+            raise ValueError("scale must be within 0.1..2.0")
+        if not (math.isfinite(min_height) and HEIGHT_MIN <= min_height < HEIGHT_STANDING):
+            raise ValueError(f"min_height must be within {HEIGHT_MIN}..{HEIGHT_STANDING} (excluded)")
         if not 0.0 < smoothing <= 1.0:
             raise ValueError("smoothing must be in (0, 1]")
         if not 0.0 <= exit < enter:
@@ -38,9 +50,22 @@ class HeadsetSquatHeight:
         self.scale = scale
         self.smoothing = smoothing      # per call; at 50 Hz 0.1 -> ~0.2 s time constant
         self.enter, self.exit = enter, exit
+        self.min_height = min_height
         self.standing = None            # headset height at the start (operator standing)
         self.value = None               # last height sent in Squat
         self.auto = False               # auto squat active
+
+    @classmethod
+    def from_env(cls) -> "HeadsetSquatHeight":
+        """Settings from QUEST_SQUAT_SCALE, QUEST_SQUAT_MIN, QUEST_SQUAT_ENTER_CM, QUEST_SQUAT_EXIT_CM."""
+        return cls(scale=_env_float("QUEST_SQUAT_SCALE", 1.0),
+                   enter=_env_float("QUEST_SQUAT_ENTER_CM", 25.0) / 100.0,
+                   exit=_env_float("QUEST_SQUAT_EXIT_CM", 10.0) / 100.0,
+                   min_height=_env_float("QUEST_SQUAT_MIN", DEFAULT_MIN))
+
+    def describe(self) -> str:
+        return (f"crouch > {self.enter * 100:.0f} cm -> squat, back within {self.exit * 100:.0f} cm -> "
+                f"standing; pelvis {self.scale:.2f} x head drop, lowest {self.min_height:.2f} m")
 
     @staticmethod
     def _valid(head_height: float | None) -> bool:
@@ -76,7 +101,7 @@ class HeadsetSquatHeight:
         return 0.0 if self.value is None else HEIGHT_STANDING - self.value
 
     def update(self, squat: bool, head_height: float | None) -> float:
-        """Height for the planner message: -1 outside Squat, 0.30..0.80 inside."""
+        """Height for the planner message: -1 outside Squat, min_height..0.80 inside."""
         if not squat:
             self.value = None
             return -1.0
@@ -86,6 +111,6 @@ class HeadsetSquatHeight:
         if drop is None:
             # No reference / sample: hold (never -1 in Squat, it would drop to the deepest pose)
             return round(self.value, 3)
-        target = min(HEIGHT_STANDING, max(HEIGHT_MIN, HEIGHT_STANDING - self.scale * drop))
+        target = min(HEIGHT_STANDING, max(self.min_height, HEIGHT_STANDING - self.scale * drop))
         self.value += self.smoothing * (target - self.value)
         return round(self.value, 3)
