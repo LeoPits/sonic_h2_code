@@ -57,9 +57,9 @@ def _env_float(name: str, default: float) -> float:
 def hand_scale_from_env(value: float | None = None) -> float:
     """QUEST_HAND_SCALE: metres of wrist target motion per metre of operator hand motion.
 
-    The targets are in G1 geometry (1.32 m) and the H2 (1.82 m) moves its wrist ~1.3 m per
-    metre of target motion (analyze section 7, sim 2026-11-20). 0.75 gives ~1:1 on the real
-    robot and maps the operator's arm reach onto the robot's. 1.0 = upstream.
+    The targets are in G1 geometry (1.32 m) and the H2 (1.82 m) moves its wrist 1.1-1.35 m per
+    metre of target motion (analyze section 7, sim 2026-11-20). 0.9 measured ~1:1 (1.01-1.03 in
+    sim, 0.96-1.07 on the real H2, 2026-11-24). 1.0 = upstream.
     """
     scale = value if value is not None else _env_float("QUEST_HAND_SCALE", 1.0)
     if not 0.3 <= scale <= 1.5:
