@@ -1,5 +1,6 @@
 import base64
 import io
+import json
 import socket
 import time
 
@@ -11,6 +12,7 @@ from interface.teleop.camera_feed import (
     CameraSubscriber,
     FrameStats,
     VideohubSource,
+    compose_sbs,
     jpeg_from_sim_message,
     jpeg_size,
 )
@@ -140,3 +142,41 @@ def test_relay_to_subscriber_over_zmq():
     finally:
         sub.stop()
         relay.close()
+
+
+def test_compose_sbs_places_each_eye_in_its_half():
+    np = pytest.importorskip("numpy")
+    left = np.arange(32 * 64 * 3, dtype=np.uint8).reshape(32, 64, 3)
+    right = np.full((32, 64, 3), 7, dtype=np.uint8)
+    out = compose_sbs(left, right)
+    assert out.shape == (32, 128, 3)
+    np.testing.assert_array_equal(out[:, :64], left)
+    np.testing.assert_array_equal(out[:, 64:], right)
+
+
+def test_compose_sbs_rejects_different_eye_shapes():
+    np = pytest.importorskip("numpy")
+    with pytest.raises(ValueError):
+        compose_sbs(np.zeros((32, 64, 3), dtype=np.uint8), np.zeros((32, 128, 3), dtype=np.uint8))
+
+
+def test_frame_roundtrip_with_eyes_2_preserves_payload():
+    jpeg = make_jpeg()
+    frame = CameraFrame(11, 99.25, "videohub", jpeg, 64, 36, eyes=2)
+    back = CameraFrame.from_parts(frame.to_parts())
+    assert back.eyes == 2
+    assert back.width == 64 and back.height == 36
+    assert back.jpeg == jpeg
+    assert back == frame
+
+
+def test_from_parts_defaults_eyes_to_1_when_header_lacks_it():
+    jpeg = make_jpeg()
+    frame = CameraFrame(1, 2.0, "fake", jpeg, 64, 36, eyes=2)
+    parts = frame.to_parts()
+    header = json.loads(parts[1])
+    del header["eyes"]
+    parts[1] = json.dumps(header).encode()
+    back = CameraFrame.from_parts(parts)
+    assert back.eyes == 1
+    assert back.jpeg == jpeg

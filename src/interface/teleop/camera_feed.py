@@ -75,6 +75,17 @@ def jpeg_size(data: bytes) -> tuple[int, int] | None:
     return None
 
 
+def compose_sbs(left, right):
+    """Full side-by-side: (H,W,C)+(H,W,C) -> (H,2W,C); left eye = left half (UV u in [0,0.5))."""
+    if tuple(left.shape) != tuple(right.shape):
+        raise ValueError(f"eye shapes differ: {tuple(left.shape)} vs {tuple(right.shape)}")
+    if hasattr(left, "is_cuda"):            # torch tensors (GPU or CPU)
+        import torch
+        return torch.cat((left, right), dim=1)
+    import numpy as np
+    return np.hstack((left, right))
+
+
 @dataclass
 class CameraFrame:
     seq: int
@@ -255,8 +266,9 @@ class CameraRelay:
     """Polls a source and publishes each new frame on ``tcp://*:port``."""
 
     def __init__(self, source: Any, port: int = DEFAULT_RELAY_PORT, poll_hz: float = 60.0,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, eyes: int = 1):
         self.source, self.port, self.poll_hz, self._clock = source, port, poll_hz, clock
+        self.eyes = eyes
         self.stats = FrameStats()
         self.seq = 0
         self._sock = None
@@ -280,7 +292,7 @@ class CameraRelay:
             return None
         now = self._clock()
         size = jpeg_size(jpeg) or (0, 0)
-        frame = CameraFrame(self.seq, now, self.source.name, jpeg, size[0], size[1])
+        frame = CameraFrame(self.seq, now, self.source.name, jpeg, size[0], size[1], eyes=self.eyes)
         self.seq += 1
         self.stats.add(now)
         try:
@@ -402,8 +414,13 @@ def view(endpoint: str, save_dir: str | None = None, headless: bool = False,
                     if scale < 1.0:
                         img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
                     age = sub.stats.age_ms()
+                    if frame.eyes == 2:
+                        # side-by-side stereo: divider between the two eyes
+                        cv2.line(img, (img.shape[1] // 2, 0), (img.shape[1] // 2, img.shape[0]),
+                                 (0, 255, 0), 2)
                     text = (f"{frame.source} {frame.width}x{frame.height}  {sub.stats.fps():.1f} fps"
-                            + (f"  age {age[0]:.0f} ms" if age else ""))
+                            + (f"  age {age[0]:.0f} ms" if age else "")
+                            + ("  SBS" if frame.eyes == 2 else ""))
                     cv2.putText(img, text, (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4)
                     cv2.putText(img, text, (12, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
                     cv2.imshow("H2 head camera", img)
@@ -438,6 +455,7 @@ def main(argv: list[str] | None = None) -> None:
         p.add_argument("--sim-key", default=None, help="camera name in the sim message")
         p.add_argument("--port", type=int, default=DEFAULT_RELAY_PORT)
         p.add_argument("--poll-hz", type=float, default=60.0)
+        p.add_argument("--eyes", type=int, choices=(1, 2), default=1)
     for p in (sub.add_parser("view", help="show the relay output"), sub.choices["test"]):
         p.add_argument("--endpoint", default=None)
         p.add_argument("--save-dir", default="/data/logs/camera")
@@ -449,7 +467,7 @@ def main(argv: list[str] | None = None) -> None:
         view(args.endpoint or DEFAULT_RELAY_ENDPOINT, args.save_dir, args.headless, args.duration)
         return
 
-    relay = CameraRelay(make_source(args), port=args.port, poll_hz=args.poll_hz)
+    relay = CameraRelay(make_source(args), port=args.port, poll_hz=args.poll_hz, eyes=args.eyes)
     relay.open()
     print(f"[camera relay] {relay.source.name} -> tcp://*:{args.port}", flush=True)
     if args.cmd == "relay":
