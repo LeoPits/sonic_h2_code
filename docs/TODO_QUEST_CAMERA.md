@@ -1,0 +1,49 @@
+# Camera della testa nel Quest: stato e cose da fare
+
+Obiettivo: chi guida il robot col Meta Quest 3 vede nel visore quello che vede la camera della testa dell'H2, in stereo.
+
+Branch: `feature/stereo-sbs-camera`, in questo repo e in `JOiiNT-LAB/h2_isaac_env`. `main` e `quest3-support` restano come sono finché la feature non funziona.
+
+## Situazione di partenza
+
+- Il processo `quest` usa la sessione OpenXR di CloudXR solo per **leggere** il visore: testa, controller, pulsanti e body tracking ([src/interface/teleop/xr/isaac_xrt.py](../src/interface/teleop/xr/isaac_xrt.py)). Non disegna niente nel visore.
+- Isaac pubblica la camera della testa in stereo affiancato (SBS) su ZMQ `5570`, nel formato di [camera_feed.py](../src/interface/teleop/camera_feed.py) (`eyes=2`). Oggi lo legge solo `camera_feed view`.
+- `config/h2_head_adjust.env` imposta `HEAD_CONTROL=fixed`, quindi la testa del robot non segue quella dell'operatore. Per l'immersione serve `HEAD_CONTROL=headset`, che `pico.py` supporta già.
+
+## Come si disegna nel visore
+
+`isaacteleop` 1.5.175, già installato in `.venv_quest`, contiene `isaacteleop.viz` (Televiz), un compositor Vulkan:
+
+- in modalità `DisplayMode.kXr` crea **lui** la sessione OpenXR, con il binding grafico;
+- disegna layer stereo `QuadLayer`, `CylinderLayer`, `EquirectLayer` e `ProjectionLayer`, a partire da array CUDA (cupy e torch sono nel venv);
+- DeviceIO si aggancia alla stessa sessione con `oxr.OpenXRSessionHandles(*viz.get_oxr_handles())`.
+
+Il modello da seguire è quello di NVIDIA in `isaacteleop/teleop_session_manager/twin_runner.py`. All'avvio: il thread di render crea la sessione, poi si apre DeviceIO, poi parte il ciclo dei frame. In chiusura l'ordine è inverso. In un container con GPU, in modalità offscreen, le chiamate all'API sono già verificate.
+
+## Cose da fare
+
+- [ ] **Fase 0: prova col visore.** Da fare per prima: decide se il resto del piano sta in piedi. Chiudere la teleop prima di lanciarla. Da `sonic_h2_env`:
+  ```bash
+  ./start_simulation.sh up
+  docker compose cp sonic_repo/scripts/quest_viz_probe.py sonic:/usr/local/bin/quest_viz_probe.py
+  docker compose exec sonic bash -lc 'source scripts/setup_env.sh; cd /workspace/sonic_repo; \
+    PYTHONPATH=src .venv_quest/bin/python /usr/local/bin/quest_viz_probe.py --use-adb'
+  ```
+  Con il Wi-Fi si toglie `--use-adb`. Nel visore si deve vedere un quadrato a circa 1,5 m: rosso a righe nell'occhio sinistro, blu nel destro, con una barra bianca che scorre. Nel terminale le righe `head/L/R/body` devono continuare ad aggiornarsi.
+  **Se il tracking si ferma quando la sessione la crea Televiz, il piano va rivisto.**
+- [ ] **Fase 1: sessione condivisa in `isaac_xrt.py`.** Variabile `QUEST_CAMERA=off|quad`. Il default è `off`, cioè il percorso di oggi con `oxr.OpenXRSession`. Con `quad`, un thread di render come in `TwinRunner` possiede la `VizSession` e DeviceIO usa i suoi handle. Quando la sessione si riapre, l'ordine di chiusura resta lo stesso.
+- [ ] **Fase 2: `src/interface/teleop/xr/camera_layer.py`.**
+  - Legge `CameraSubscriber` su `5570` e decodifica il JPEG in un thread separato, con PIL o `torchvision` su GPU.
+  - Con `eyes=2` divide le due metà; un fotogramma mono va identico ai due occhi.
+  - Converte in RGBA, carica su GPU con cupy e manda le due immagini al quad stereo.
+  - Nasconde il quad se i fotogrammi sono vecchi.
+  - Test unitari con un finto layer, senza GPU.
+- [ ] **Fase 3: configurazione e avvio.** Un profilo env con `HEAD_CONTROL=headset` e `QUEST_CAMERA=quad`. Va verificato come interagisce con `QUEST_NECK=follow`. Poi ordine di avvio e guide (`02_SIM_TELEOP_SESSION.md`, `docker/teleop_terminator.sh`). Questi file stanno in `sonic_h2_env` su `main`: si cambiano solo dopo che la feature funziona.
+- [ ] **Fase 4: misure in simulazione con Isaac acceso.** Latenza, frame persi e carico GPU. Poi si regolano distanza, dimensione e `stereo_baseline_mm` del quad.
+- [ ] **Fase 5 (opzionale): vista più ampia** con `CylinderLayer` o `EquirectLayer`. Il `ProjectionLayer` agganciato alla testa è sconsigliato: senza compensare la posa della testa dà nausea.
+
+## Rischi noti
+
+- Con Televiz, `xrWaitFrame` e `xrEndFrame` girano davvero, quindi la sessione può cambiare stato in modo diverso da oggi.
+- Isaac, la codifica CloudXR e Televiz usano tutti la stessa GPU.
+- **Robot vero:** il firmware attuale di `videohub` serve un solo occhio, quindi nel visore l'immagine sarà mono finché non cambia il firmware.
