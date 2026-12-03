@@ -146,12 +146,27 @@ def body_data_to_24x7(body_data: Any) -> np.ndarray | None:
 # ---------------------------------------------------------------------------
 # CloudXR + OpenXR + DeviceIO session
 # ---------------------------------------------------------------------------
+CAMERA_MODES = ("off", "quad")
+
+
 class IsaacTeleopClient:
-    """CloudXR runtime (started once) plus an OpenXR/DeviceIO session (retried until it opens)."""
+    """CloudXR runtime (started once) plus an OpenXR/DeviceIO session (retried until it opens).
+
+    ``camera="off"`` (default): DeviceIO on its own ``oxr.OpenXRSession``, nothing is drawn.
+    ``camera="quad"``: Televiz owns the OpenXR session (``viz_render.VizRenderThread``) and shows
+    the robot head camera (ZMQ relay, ``camera_feed``) on a stereo quad; DeviceIO borrows the
+    session handles. Teardown: frame loop -> DeviceIO -> Televiz session.
+    """
 
     def __init__(self, app_name: str = "SonicH2QuestTeleop", use_adb: bool = False,
                  cloudxr_install_dir: str | Path | None = None,
-                 cloudxr_env_config: str | Path | None = None):
+                 cloudxr_env_config: str | Path | None = None,
+                 camera: str = "off", camera_endpoint: str | None = None,
+                 camera_distance_m: float = 1.5, camera_size_m: float = 1.0,
+                 camera_height_m: float = 0.0,
+                 viz_thread_factory: Callable[..., Any] | None = None):
+        if camera not in CAMERA_MODES:
+            raise ValueError(f"camera must be one of {CAMERA_MODES}, got {camera!r}")
         self._app_name = app_name
         self._use_adb = bool(use_adb)
         self._install_dir = str(cloudxr_install_dir or Path.home() / ".cloudxr")
@@ -161,6 +176,14 @@ class IsaacTeleopClient:
         self._session = None
         self._trackers: dict[str, Any] = {}
         self._warned = False
+        self.camera = camera
+        self._camera_endpoint = camera_endpoint
+        self._camera_geom = dict(distance_m=camera_distance_m, size_m=camera_size_m,
+                                 height_m=camera_height_m)
+        self._viz_thread_factory = viz_thread_factory
+        self._viz = None
+        self._camera_sub = None
+        self._decoder = None
 
     @property
     def connected(self) -> bool:
@@ -175,6 +198,35 @@ class IsaacTeleopClient:
                 accept_eula=True, run_embedded=True,
                 setup_oob=self._use_adb, usb_local=self._use_adb,
             )
+        if self.camera == "quad":
+            self._start_camera()
+
+    def _start_camera(self) -> None:
+        """Relay subscriber + JPEG decoder, kept across session reopens."""
+        if self._decoder is not None:
+            return
+        from interface.teleop.camera_feed import DEFAULT_RELAY_ENDPOINT, CameraSubscriber
+        from interface.teleop.xr.camera_layer import CameraDecoder
+
+        endpoint = self._camera_endpoint or DEFAULT_RELAY_ENDPOINT
+        self._camera_sub = CameraSubscriber(endpoint).start()
+        self._decoder = CameraDecoder(self._camera_sub)
+        self._decoder.start()
+        print(f"[Quest] Head camera in the headset: quad, relay {endpoint}", flush=True)
+
+    def _make_camera_hooks(self, session: Any) -> list:
+        """Called on the render thread once the Televiz session exists."""
+        from interface.teleop.xr.camera_layer import CameraQuadLayer
+
+        if self._decoder is None:
+            return []
+        return [CameraQuadLayer(session, self._decoder, **self._camera_geom)]
+
+    def _new_viz_thread(self, extensions: list[str]) -> Any:
+        factory = self._viz_thread_factory
+        if factory is None:
+            from interface.teleop.xr.viz_render import VizRenderThread as factory
+        return factory(extensions, self._app_name, make_hooks=self._make_camera_hooks)
 
     def try_open_session(self) -> bool:
         """Open the OpenXR + DeviceIO session; False while no XR client is available yet."""
@@ -190,10 +242,23 @@ class IsaacTeleopClient:
                 "controller": deviceio.ControllerTracker(), "body": deviceio.FullBodyTracker(),
             }
             extensions = deviceio.DeviceIOSession.get_required_extensions(list(trackers.values()))
-            oxr_session = stack.enter_context(oxr.OpenXRSession(self._app_name, extensions))
-            self._session = stack.enter_context(
-                deviceio.DeviceIOSession.run(list(trackers.values()), oxr_session.get_handles()))
+            if self.camera == "quad":
+                # ExitStack unwinds in reverse: stop_rendering, DeviceIO, then destroy.
+                viz = self._new_viz_thread(extensions)
+                stack.callback(viz.destroy)
+                handles = viz.start()
+                self._session = stack.enter_context(deviceio.DeviceIOSession.run(
+                    list(trackers.values()), oxr.OpenXRSessionHandles(*handles)))
+                stack.callback(viz.stop_rendering)
+                viz.begin_rendering()
+                self._viz = viz
+            else:
+                oxr_session = stack.enter_context(oxr.OpenXRSession(self._app_name, extensions))
+                self._session = stack.enter_context(
+                    deviceio.DeviceIOSession.run(list(trackers.values()),
+                                                 oxr_session.get_handles()))
         except RuntimeError as exc:
+            self._session, self._viz = None, None
             stack.close()
             if not self._warned:
                 print(f"[Quest] Waiting for the headset to connect ({exc})", flush=True)
@@ -205,6 +270,10 @@ class IsaacTeleopClient:
 
     def poll(self) -> dict[str, Any] | None:
         if self._session is None:
+            return None
+        if self._viz is not None and self._viz.error is not None:
+            print(f"[Quest] Televiz stopped ({self._viz.error}); reopening session.", flush=True)
+            self.close_session()
             return None
         try:
             self._session.update()
@@ -228,11 +297,18 @@ class IsaacTeleopClient:
                 self._stack.close()
             except Exception:
                 pass
-        self._stack, self._session, self._trackers = None, None, {}
+        self._stack, self._session, self._trackers, self._viz = None, None, {}, None
         self._warned = False
 
     def close(self) -> None:
         self.close_session()
+        for part in (self._decoder, self._camera_sub):
+            if part is not None:
+                try:
+                    part.stop()
+                except Exception:
+                    pass
+        self._decoder, self._camera_sub = None, None
         if self._launcher is not None:
             try:
                 self._launcher.stop()

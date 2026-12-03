@@ -180,7 +180,9 @@ class CameraQuadLayer:
         if self._layer is None:
             self._res = None
             return
-        if hasattr(self._layer, "remove"):
+        if hasattr(self.session, "remove_layer"):  # Televiz: VizSession.remove_layer(layer)
+            self.session.remove_layer(self._layer)
+        elif hasattr(self._layer, "remove"):
             self._layer.remove()
         elif hasattr(self._layer, "destroy"):
             self._layer.destroy()

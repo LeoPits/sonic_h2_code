@@ -3043,6 +3043,24 @@ if __name__ == "__main__":
         help="With --input-source isaac: route CloudXR over a USB ADB tunnel instead of Wi-Fi",
     )
     parser.add_argument(
+        "--isaac-camera",
+        choices=("off", "quad"),
+        default="off",
+        help=(
+            "With --input-source isaac: 'quad' shows the robot head camera (relay on ZMQ 5570) "
+            "in the headset on a stereo quad; Televiz then owns the OpenXR session. "
+            "'off' (default) draws nothing"
+        ),
+    )
+    parser.add_argument("--isaac-camera-endpoint", default="",
+                        help="Camera relay endpoint (default tcp://127.0.0.1:5570)")
+    parser.add_argument("--isaac-camera-distance", type=float, default=1.5,
+                        help="Camera quad distance in front of the user (m)")
+    parser.add_argument("--isaac-camera-size", type=float, default=1.0,
+                        help="Camera quad width (m); height follows the image aspect")
+    parser.add_argument("--isaac-camera-height", type=float, default=0.0,
+                        help="Camera quad centre height (m); 0 = eye level at recenter")
+    parser.add_argument(
         "--offline_vr_file",
         "--offline-vr-file",
         type=str,
@@ -3256,9 +3274,16 @@ if __name__ == "__main__":
     elif args.offline_auto_pose or args.offline_auto_vr3pt:
         parser.error("offline auto mode requires --offline-vr-file")
     elif args.input_source == "isaac":
-        from interface.teleop.xr.isaac_xrt import IsaacXRoboToolkit
+        from interface.teleop.xr.isaac_xrt import IsaacTeleopClient, IsaacXRoboToolkit
 
-        xrt = IsaacXRoboToolkit(use_adb=args.isaac_use_adb)
+        xrt = IsaacXRoboToolkit(client=IsaacTeleopClient(
+            use_adb=args.isaac_use_adb,
+            camera=args.isaac_camera,
+            camera_endpoint=args.isaac_camera_endpoint or None,
+            camera_distance_m=args.isaac_camera_distance,
+            camera_size_m=args.isaac_camera_size,
+            camera_height_m=args.isaac_camera_height,
+        ))
         print("[XR] Isaac Capture / CloudXR source: open https://<this-PC-IP>:48322 "
               "in the headset browser and connect")
 

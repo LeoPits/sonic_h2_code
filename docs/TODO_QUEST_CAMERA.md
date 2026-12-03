@@ -37,6 +37,11 @@ Il modello da seguire è quello di NVIDIA in `isaacteleop/teleop_session_manager
   - Da verificare: durante la prova i controller sono passati a `--`, forse perché in standby.
   - Per la Fase 1: al primo Ctrl+C il thread Viz non si chiude entro 5 s. La chiusura va resa robusta.
 - [ ] **Fase 1: sessione condivisa in `isaac_xrt.py`.** Variabile `QUEST_CAMERA=off|quad`. Il default è `off`, cioè il percorso di oggi con `oxr.OpenXRSession`. Con `quad`, un thread di render come in `TwinRunner` possiede la `VizSession` e DeviceIO usa i suoi handle. Quando la sessione si riapre, l'ordine di chiusura resta lo stesso.
+  **Stato (2026-12-03):** codice e test scritti, test unitari verdi, prova col visore ancora da fare.
+  - Opzioni di `pico.py`: `--isaac-camera off|quad`, più `--isaac-camera-endpoint/-distance/-size/-height`. Si passano con `QUEST_ARGS="--isaac-camera quad"`, senza toccare gli script.
+  - `xr/viz_render.py` (`VizRenderThread`): thread daemon, tutte le attese hanno un timeout, `xr_system_wait_seconds=1` invece di -1. Se la sessione va in `kLost`/`kStopping`, la teleop la riapre.
+  - `camera_layer`: su cambio di risoluzione usa `session.remove_layer()`.
+  - Per provarlo nel container, `sync_sources()` deve copiare anche `xr/camera_layer.py` e `xr/viz_render.py` (vedi Fase 3).
 - [ ] **Fase 2: `src/interface/teleop/xr/camera_layer.py`.**
   - Legge `CameraSubscriber` su `5570` e decodifica il JPEG in un thread separato, con PIL o `torchvision` su GPU.
   - Con `eyes=2` divide le due metà; un fotogramma mono va identico ai due occhi.
