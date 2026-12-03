@@ -95,11 +95,14 @@ class CameraFrame:
     width: int = 0
     height: int = 0
     eyes: int = 1  # 1 = mono; 2 = left/right side by side (not served by the current firmware)
+    # "rect": a normal camera image (shown on a quad); "equirect": a 360x180 panorama per eye
+    # (Isaac omni-directional stereo, shown on a sphere around the operator)
+    projection: str = "rect"
 
     def header(self) -> dict[str, Any]:
         return {"seq": self.seq, "t_capture": self.t_capture, "source": self.source,
                 "width": self.width, "height": self.height, "eyes": self.eyes,
-                "bytes": len(self.jpeg)}
+                "projection": self.projection, "bytes": len(self.jpeg)}
 
     def to_parts(self) -> list[bytes]:
         return [TOPIC, json.dumps(self.header()).encode(), self.jpeg]
@@ -111,7 +114,8 @@ class CameraFrame:
         h = json.loads(parts[1])
         return cls(seq=int(h["seq"]), t_capture=float(h["t_capture"]), source=str(h["source"]),
                    jpeg=bytes(parts[2]), width=int(h.get("width", 0)),
-                   height=int(h.get("height", 0)), eyes=int(h.get("eyes", 1)))
+                   height=int(h.get("height", 0)), eyes=int(h.get("eyes", 1)),
+                   projection=str(h.get("projection", "rect")))
 
 
 @dataclass

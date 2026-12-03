@@ -74,7 +74,8 @@ class CameraDecoder:
                 self._last_seq = f.seq
             return False
         with self._lock:
-            self._latest = (to_rgba(left), to_rgba(right), f.t_capture, f.seq)
+            self._latest = (to_rgba(left), to_rgba(right), f.t_capture, f.seq,
+                            getattr(f, "projection", "rect"))
             self._last_seq = f.seq
         return True
 
@@ -103,13 +104,19 @@ class CameraDecoder:
             self._stop.wait(0.005)
 
     def get(self):
-        """Return (left_rgba, right_rgba, t_capture, seq) or None if nothing decoded yet."""
+        """Return (left_rgba, right_rgba, t_capture, seq, projection) or None if nothing decoded yet."""
         with self._lock:
             return self._latest
 
 
 class CameraQuadLayer:
-    """Stereo quad layer showing the decoded SBS feed.
+    """Stereo layer showing the decoded SBS feed.
+
+    The frame's projection picks the layer: "rect" (a normal camera) -> QuadLayer in front of the
+    operator; "equirect" (a 360x180 panorama per eye, Isaac omni-directional stereo) -> EquirectLayer,
+    an infinite sphere around the operator whose centre (-z of the reference space, i.e. "forward"
+    at recenter) is the robot's forward. Looking around then needs no new frame: the compositor
+    shows the part of the sphere you look at, at display rate.
 
     t_capture is the host wall-clock time stamped by the relay (camera_feed.py:92).
     If the relay and this layer run on different machines, the clocks can differ
@@ -142,10 +149,19 @@ class CameraQuadLayer:
         self._last_seq = None
         self._hidden = False
 
-    def _make_layer(self, width, height):
+    def _make_layer(self, width, height, projection="rect"):
         from isaacteleop import viz
         if callable(self.session):
             self.session = self.session()
+        if projection == "equirect":
+            config = viz.EquirectLayerConfig()
+            config.name = "camera_pano"
+            config.resolution = viz.Resolution(width, height)
+            config.format = viz.PixelFormat.kRGBA8
+            config.stereo = True
+            # infinite sphere centred on the operator, texture centre straight ahead (-z)
+            config.placement = viz.EquirectLayerPlacement(viz.Pose3D((0, 0, 0), _IDENTITY_QUAT), 0.0)
+            return self.session.add_equirect_layer(config)
         layer_config = viz.QuadLayerConfig()
         layer_config.name = "camera"
         layer_config.resolution = viz.Resolution(width, height)
@@ -209,15 +225,17 @@ class CameraQuadLayer:
         frame = self.decoder.get()
         if frame is None:
             return
-        left, right, t_capture, seq = frame
+        left, right, t_capture, seq = frame[:4]
+        projection = frame[4] if len(frame) > 4 else "rect"
         if is_stale(t_capture, now, self.max_age_s):
             self._hide()
             return
         height, width = left.shape[:2]
-        if self._layer is None or self._res != (width, height):
+        if self._layer is None or self._res != (width, height, projection):
             self._teardown_layer()
-            self._layer = self._make_layer(width, height)
-            self._res = (width, height)
+            self._layer = (self._make_layer(width, height, projection) if projection != "rect"
+                           else self._make_layer(width, height))
+            self._res = (width, height, projection)
             self._last_seq = None
             self._hidden = False
         if self._hidden:

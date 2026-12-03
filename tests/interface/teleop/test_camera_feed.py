@@ -170,6 +170,14 @@ def test_frame_roundtrip_with_eyes_2_preserves_payload():
     assert back == frame
 
 
+def test_frame_roundtrip_keeps_projection_and_defaults_to_rect():
+    jpeg = b"\xff\xd8fake\xff\xd9"
+    back = CameraFrame.from_parts(CameraFrame(3, 1.0, "isaac", jpeg, 64, 32, eyes=2,
+                                              projection="equirect").to_parts())
+    assert back.projection == "equirect"
+    assert CameraFrame.from_parts(CameraFrame(4, 1.0, "fake", jpeg, 8, 8).to_parts()).projection == "rect"
+
+
 def test_from_parts_defaults_eyes_to_1_when_header_lacks_it():
     jpeg = make_jpeg()
     frame = CameraFrame(1, 2.0, "fake", jpeg, 64, 36, eyes=2)
