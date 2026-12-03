@@ -22,7 +22,7 @@ Il modello da seguire è quello di NVIDIA in `isaacteleop/teleop_session_manager
 
 ## Cose da fare
 
-- [ ] **Fase 0: prova col visore.** Da fare per prima: decide se il resto del piano sta in piedi. Chiudere la teleop prima di lanciarla. Da `sonic_h2_env`:
+- [x] **Fase 0: prova col visore.** Da fare per prima: decide se il resto del piano sta in piedi. Chiudere la teleop prima di lanciarla. Da `sonic_h2_env`:
   ```bash
   ./start_simulation.sh up
   docker compose cp sonic_repo/scripts/quest_viz_probe.py sonic:/usr/local/bin/quest_viz_probe.py
@@ -31,6 +31,11 @@ Il modello da seguire è quello di NVIDIA in `isaacteleop/teleop_session_manager
   ```
   Con il Wi-Fi si toglie `--use-adb`. Nel visore si deve vedere un quadrato a circa 1,5 m: rosso a righe nell'occhio sinistro, blu nel destro, con una barra bianca che scorre. Nel terminale le righe `head/L/R/body` devono continuare ad aggiornarsi.
   **Se il tracking si ferma quando la sessione la crea Televiz, il piano va rivisto.**
+  **Esito (2026-12-03): GO.** Con il Quest via USB si vedono il quad stereo (rosso a righe a sinistra, blu a destra) e la barra che scorre. Con la sessione creata da Televiz, testa e corpo si aggiornano. Il render va a 70-80 fps, `missed 0`.
+  - Prima del probe va scaricato il client web in `/root/.cloudxr/static-client`, dalla versione `v1.6.152` come fa `teleop_terminator.sh`. Senza questo passaggio isaacteleop 1.5.175 cerca `v1.5.175` e riceve 404.
+  - Gli errori `xrCreateHandTrackerEXT ... does not support hand tracking` sono normali.
+  - Da verificare: durante la prova i controller sono passati a `--`, forse perché in standby.
+  - Per la Fase 1: al primo Ctrl+C il thread Viz non si chiude entro 5 s. La chiusura va resa robusta.
 - [ ] **Fase 1: sessione condivisa in `isaac_xrt.py`.** Variabile `QUEST_CAMERA=off|quad`. Il default è `off`, cioè il percorso di oggi con `oxr.OpenXRSession`. Con `quad`, un thread di render come in `TwinRunner` possiede la `VizSession` e DeviceIO usa i suoi handle. Quando la sessione si riapre, l'ordine di chiusura resta lo stesso.
 - [ ] **Fase 2: `src/interface/teleop/xr/camera_layer.py`.**
   - Legge `CameraSubscriber` su `5570` e decodifica il JPEG in un thread separato, con PIL o `torchvision` su GPU.

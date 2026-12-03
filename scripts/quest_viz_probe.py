@@ -4,7 +4,7 @@ The OpenXR session is created by Televiz (``isaacteleop.viz``, DisplayMode.kXr, 
 DeviceIO attaches to its handles: the same order as isaacteleop's ``TwinRunner``
 (render thread creates the session -> DeviceIO opens -> frame loop starts; teardown reversed).
 
-What you should see in the headset: a stereo quad ~1.5 m in front of the stage origin,
+What you should see in the headset: a stereo quad ~1.5 m in front of you at eye level,
 RED with "L" stripes in the left eye and BLUE in the right eye, with a white bar sweeping
 left-to-right (proves per-frame updates). Close one eye at a time to check the eye split.
 The terminal prints head/controller/body tracking at 2 Hz: it must keep updating.
@@ -44,9 +44,10 @@ def make_eye_textures(cp, frame: int):
 class VizThread:
     """Owns the VizSession on one thread (TwinRunner lifecycle, reduced)."""
 
-    def __init__(self, extensions: list[str], app_name: str, distance_m: float, size_m: float):
+    def __init__(self, extensions: list[str], app_name: str, distance_m: float, size_m: float,
+                 height_m: float = 0.0):
         self._ext, self._app = extensions, app_name
-        self._distance, self._size = distance_m, size_m
+        self._distance, self._size, self._height = distance_m, size_m, height_m
         self.handles = None
         self.error: BaseException | None = None
         self.frames = 0
@@ -96,7 +97,7 @@ class VizThread:
                 lc.format = viz.PixelFormat.kRGBA8
                 lc.stereo = True
                 lc.placement = viz.QuadLayerPlacement(
-                    viz.Pose3D((0.0, 1.5, -self._distance), (1.0, 0.0, 0.0, 0.0)),
+                    viz.Pose3D((0.0, self._height, -self._distance), (1.0, 0.0, 0.0, 0.0)),
                     (self._size, self._size))
                 layer = session.add_quad_layer(lc)
                 self.handles = session.get_oxr_handles()
@@ -141,6 +142,8 @@ def main() -> None:
     ap.add_argument("--use-adb", action="store_true", help="Quest over USB (as QUEST_USB=1)")
     ap.add_argument("--distance", type=float, default=1.5, help="quad distance (m)")
     ap.add_argument("--size", type=float, default=1.0, help="quad side (m)")
+    ap.add_argument("--height", type=float, default=0.0,
+                    help="quad centre height (m); the reference-space origin is at eye level, not the floor")
     args = ap.parse_args()
 
     import isaacteleop.deviceio as deviceio
@@ -157,7 +160,7 @@ def main() -> None:
     extensions = deviceio.DeviceIOSession.get_required_extensions(list(trackers.values()))
     print(f"[Probe] extensions: {extensions}", flush=True)
 
-    vt = VizThread(extensions, "SonicH2VizProbe", args.distance, args.size)
+    vt = VizThread(extensions, "SonicH2VizProbe", args.distance, args.size, args.height)
     dio_cm = None
     try:
         vt.start()
