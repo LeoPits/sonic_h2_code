@@ -58,6 +58,7 @@ Il modello da seguire è quello di NVIDIA in `isaacteleop/teleop_session_manager
   - La teleop non avvia mai la sorgente della camera: il quad mostra quello che arriva sulla porta 5570.
   - Guida: `02_SIM_TELEOP_SESSION.md`, sezione 9. `sync_sources()` è già aggiornato.
 
+- [ ] **Vista immersiva B: panorama 360 stereo (Isaac), 2026-12-03.** La compensazione da sola non dà l'esperienza "alla Unity". Isaac (`--head-cam-pano`) renderizza due camere ODS (equirect 2048x1024 per occhio, circa 14 ms) dal punto della camera della testa, con il guscio della testa nascosto. I fotogrammi hanno `projection=equirect` e il visore li mostra su un `EquirectLayer` stereo infinito: guardarsi intorno è immediato. Si lancia con `SIM_BACKEND=isaac QUEST_CAMERA=pano`. Verificato senza visore (Isaac headless più ricevitore: orientamento giusto, 10 fps headless, RTF circa 1). Da provare col visore: che il runtime CloudXR supporti `XR_KHR_composition_layer_equirect2` (la stringa è nella libreria), il verso sinistra/destra, il comfort quando il busto oscilla camminando. Poi si valuta la **A**: Isaac che renderizza direttamente nel visore, come Unity.
 - [ ] **Fase 4: misure in simulazione con Isaac acceso.** Latenza, frame persi e carico GPU. Poi si regolano distanza, dimensione e `stereo_baseline_mm` del quad.
 - [ ] **Fase 5 (opzionale): vista più ampia** con `CylinderLayer` o `EquirectLayer`. Il `ProjectionLayer` agganciato alla testa è sconsigliato: senza compensare la posa della testa dà nausea.
 
