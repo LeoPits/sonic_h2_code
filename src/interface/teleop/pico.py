@@ -3056,8 +3056,9 @@ if __name__ == "__main__":
                         help="Camera relay endpoint (default tcp://127.0.0.1:5570)")
     parser.add_argument("--isaac-camera-distance", type=float, default=1.5,
                         help="Camera quad distance in front of the user (m)")
-    parser.add_argument("--isaac-camera-size", type=float, default=1.0,
-                        help="Camera quad width (m); height follows the image aspect")
+    parser.add_argument("--isaac-camera-size", type=float, default=3.0,
+                        help="Camera quad width (m); height follows the image aspect. Default 3 m at "
+                             "1.5 m = 90 deg, the Isaac head camera FOV: objects look life-size")
     parser.add_argument("--isaac-camera-height", type=float, default=0.0,
                         help="Camera quad centre height (m); 0 = eye level at recenter")
     parser.add_argument(

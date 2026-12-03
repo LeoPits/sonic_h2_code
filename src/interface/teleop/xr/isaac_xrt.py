@@ -162,7 +162,7 @@ class IsaacTeleopClient:
                  cloudxr_install_dir: str | Path | None = None,
                  cloudxr_env_config: str | Path | None = None,
                  camera: str = "off", camera_endpoint: str | None = None,
-                 camera_distance_m: float = 1.5, camera_size_m: float = 1.0,
+                 camera_distance_m: float = 1.5, camera_size_m: float = 3.0,
                  camera_height_m: float = 0.0,
                  viz_thread_factory: Callable[..., Any] | None = None):
         if camera not in CAMERA_MODES:
