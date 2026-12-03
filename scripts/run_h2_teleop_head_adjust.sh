@@ -4,7 +4,10 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 ROLE="${1:-}"
 [[ $# -gt 0 ]] && shift
 cd "$ROOT"
+# HEAD_CONTROL from the environment (teleop_terminator.sh) wins over the config file
+HEAD_CONTROL_ENV="${HEAD_CONTROL:-}"
 source "$ROOT/config/h2_head_adjust.env"
+HEAD_CONTROL="${HEAD_CONTROL_ENV:-$HEAD_CONTROL}"
 # Quest/CloudXR needs Python 3.11 (.venv_quest); PICO uses .venv_teleop. The bridge runs in either.
 TELEOP_PYTHON="$ROOT/.venv_teleop/bin/python"
 [[ -x "$TELEOP_PYTHON" ]] || TELEOP_PYTHON="$ROOT/.venv_quest/bin/python"

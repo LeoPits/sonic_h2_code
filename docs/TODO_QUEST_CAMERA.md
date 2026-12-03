@@ -52,6 +52,12 @@ Il modello da seguire è quello di NVIDIA in `isaacteleop/teleop_session_manager
   - Nasconde il quad se i fotogrammi sono vecchi.
   - Test unitari con un finto layer, senza GPU.
 - [ ] **Fase 3: configurazione e avvio.** Un profilo env con `HEAD_CONTROL=headset` e `QUEST_CAMERA=quad`. Va verificato come interagisce con `QUEST_NECK=follow`. Poi ordine di avvio e guide (`02_SIM_TELEOP_SESSION.md`, `docker/teleop_terminator.sh`). Questi file stanno in `sonic_h2_env` su `main`: si cambiano solo dopo che la feature funziona.
+  **Stato (2026-12-03):** fatto, da provare con Isaac e il visore.
+  - `teleop_terminator.sh`: `QUEST_CAMERA=off|quad`, `SIM_BACKEND=mujoco|isaac` (riquadro SIMULATOR con `start_isaac.sh sim`, il runtime aspetta `rt/lowstate`), `ISAAC_ARGS` (con `quad`, di default camera stereo in streaming; con `--hands` il runtime parte con `--hand-backend inspire`).
+  - `HEAD_CONTROL` si può impostare per una sessione (`run_h2_teleop_head_adjust.sh` dà la precedenza alla variabile d'ambiente). Scelta del 2026-12-03: testa fissa e quad fisso. Se si usano `headset` e `follow` insieme compare un avviso, perché il robot girerebbe due volte.
+  - La teleop non avvia mai la sorgente della camera: il quad mostra quello che arriva sulla porta 5570.
+  - Guida: `02_SIM_TELEOP_SESSION.md`, sezione 9. `sync_sources()` è già aggiornato.
+
 - [ ] **Fase 4: misure in simulazione con Isaac acceso.** Latenza, frame persi e carico GPU. Poi si regolano distanza, dimensione e `stereo_baseline_mm` del quad.
 - [ ] **Fase 5 (opzionale): vista più ampia** con `CylinderLayer` o `EquirectLayer`. Il `ProjectionLayer` agganciato alla testa è sconsigliato: senza compensare la posa della testa dà nausea.
 
