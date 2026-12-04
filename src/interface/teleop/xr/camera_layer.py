@@ -66,6 +66,7 @@ class GpuUploader:
         self._slot = 0
         self._pinned_shape = None
         self._nvdec = None
+        self._nv_img = None
         if gpu_decode:
             try:
                 from nvidia import nvimgcodec
@@ -107,12 +108,15 @@ class GpuUploader:
         """Decode JPEG bytes on the GPU (nvjpeg) and return (left_rgba, right_rgba)."""
         if eyes not in (1, 2):
             raise ValueError("eyes must be 1 or 2")
-        img = self._nvdec.decode(data)  # (H, W, 3) uint8 RGB in device memory
+        # Decode on our own stream: synchronizing the legacy default stream instead waited for all
+        # blocking-stream GPU work of the process (Televiz rendering), ~55 ms per frame in a session
+        # against ~7 ms for the decode itself. The previous Image buffer is reused: _fill copies out
+        # of it synchronously, so nothing reads it when the next decode overwrites it.
+        img = self._nvdec.decode(data, image=self._nv_img, cuda_stream=self.stream.ptr)
         if img is None:
             raise ValueError("nvimgcodec could not decode the frame")
-        # the decode runs on the legacy default stream, which a non-blocking stream does not wait for
-        self.cp.cuda.Stream.null.synchronize()
-        dev_rgb = self.cp.asarray(img)  # zero-copy view; img stays referenced until _fill returns
+        self._nv_img = img
+        dev_rgb = self.cp.asarray(img)  # zero-copy (H, W, 3) uint8 view, ordered on self.stream
         if eyes == 2 and dev_rgb.shape[1] % 2:
             raise ValueError("SBS width must be even")
         return self._fill(dev_rgb, eyes)
