@@ -44,56 +44,93 @@ def decode_jpeg(data):
 
 
 class GpuUploader:
-    """Decoder-thread upload: RGB SBS (host) -> left/right RGBA cupy arrays, ready for layer.submit.
+    """Decoder-thread GPU path: JPEG or RGB SBS -> left/right RGBA cupy arrays, ready for layer.submit.
 
-    Before this, the render thread did cupy.asarray() of two host RGBA images on every new frame:
-    a synchronous pageable copy plus new device allocations (2 x 32 MB at 4096x2048 per eye), and
-    the headset fell from ~72 to ~30 fps. Here the copy goes through a reused pinned buffer on a
-    private stream, alpha is added on the GPU, and the output rotates over `slots` buffer pairs so
-    the decoder never writes the pair the layer is submitting (submit copies synchronously, and a
-    pair is reused only `slots` frames later). Call from one thread only.
+    Before this, the decoder thread decoded with PIL (~45 ms at 8192x2048) and padded RGBA with numpy
+    (~54 ms), and the render thread did cupy.asarray() of the two host images on every new frame;
+    the headset fell from ~72 to ~30 fps. Now:
+    - from_jpeg(): nvjpeg (nvidia-nvimgcodec) decodes straight into GPU memory (~9 ms at 8192x2048,
+      2026-12-04); used when the package is installed (Dockerfile, .venv_quest);
+    - __call__(rgb): host RGB through a reused pinned buffer (when nvimgcodec is missing).
+    Either way alpha is added on the GPU on a private stream and the output rotates over `slots`
+    buffer pairs, so the decoder never writes the pair the layer is submitting (submit copies
+    synchronously, and a pair is reused only `slots` frames later). Call from one thread only.
     """
 
-    def __init__(self, slots: int = 3):
+    def __init__(self, slots: int = 3, gpu_decode: bool = True):
         import cupy as cp
         self.cp = cp
         self.stream = cp.cuda.Stream(non_blocking=True)
         self.slots = slots
-        self._shape = None
+        self._key = None
         self._slot = 0
+        self._pinned_shape = None
+        self._nvdec = None
+        if gpu_decode:
+            try:
+                from nvidia import nvimgcodec
+                self._nvdec = nvimgcodec.Decoder()
+            except Exception as exc:  # package missing or no nvjpeg backend: host decode + upload
+                logger.warning("nvimgcodec unavailable (%r): JPEG decoded on the CPU", exc)
 
-    def _allocate(self, shape, eyes):
-        import numpy as np
+    @property
+    def gpu_decode(self) -> bool:
+        return self._nvdec is not None
+
+    def _out_pair(self, shape, eyes):
+        """Next output pair for an (H, W, 3) SBS/mono image, (re)allocated when the shape changes."""
         cp = self.cp
-        height, width, _ = shape
-        eye_w = width // eyes if eyes == 2 else width
-        self._pinned_mem = cp.cuda.alloc_pinned_memory(height * width * 3)
-        self._host = np.frombuffer(self._pinned_mem, np.uint8, height * width * 3).reshape(shape)
-        self._dev_rgb = cp.empty(shape, dtype=cp.uint8)
-        self._out = []
-        for _ in range(self.slots):
-            pair = [cp.full((height, eye_w, 4), 255, dtype=cp.uint8) for _ in range(eyes)]
-            self._out.append(pair)
-        self._shape = (shape, eyes)
-
-    def __call__(self, rgb, eyes: int):
-        """Return (left_rgba, right_rgba) cupy arrays for an (H, W, 3) SBS (eyes=2) or mono image."""
-        import numpy as np
-        if self._shape != (rgb.shape, eyes):
-            self._allocate(rgb.shape, eyes)
-        np.copyto(self._host, rgb)
+        if self._key != (shape, eyes):
+            height, width, _ = shape
+            eye_w = width // 2 if eyes == 2 else width
+            self._out = [[cp.full((height, eye_w, 4), 255, dtype=cp.uint8) for _ in range(eyes)]
+                         for _ in range(self.slots)]
+            self._key = (shape, eyes)
         pair = self._out[self._slot]
         self._slot = (self._slot + 1) % self.slots
+        return pair
+
+    def _fill(self, dev_rgb, eyes):
+        """Copy RGB (device) into the next RGBA pair on self.stream, wait, return (left, right)."""
+        pair = self._out_pair(tuple(dev_rgb.shape), eyes)
         with self.stream:
-            self._dev_rgb.set(self._host, stream=self.stream)
             if eyes == 2:
-                half = rgb.shape[1] // 2
-                pair[0][..., :3] = self._dev_rgb[:, :half]
-                pair[1][..., :3] = self._dev_rgb[:, half:]
+                half = dev_rgb.shape[1] // 2
+                pair[0][..., :3] = dev_rgb[:, :half]
+                pair[1][..., :3] = dev_rgb[:, half:]
             else:
-                pair[0][..., :3] = self._dev_rgb
+                pair[0][..., :3] = dev_rgb
         self.stream.synchronize()  # decoder thread: the layer gets finished arrays
         return (pair[0], pair[1]) if eyes == 2 else (pair[0], pair[0])
+
+    def from_jpeg(self, data: bytes, eyes: int):
+        """Decode JPEG bytes on the GPU (nvjpeg) and return (left_rgba, right_rgba)."""
+        if eyes not in (1, 2):
+            raise ValueError("eyes must be 1 or 2")
+        img = self._nvdec.decode(data)  # (H, W, 3) uint8 RGB in device memory
+        if img is None:
+            raise ValueError("nvimgcodec could not decode the frame")
+        # the decode runs on the legacy default stream, which a non-blocking stream does not wait for
+        self.cp.cuda.Stream.null.synchronize()
+        dev_rgb = self.cp.asarray(img)  # zero-copy view; img stays referenced until _fill returns
+        if eyes == 2 and dev_rgb.shape[1] % 2:
+            raise ValueError("SBS width must be even")
+        return self._fill(dev_rgb, eyes)
+
+    def __call__(self, rgb, eyes: int):
+        """Return (left_rgba, right_rgba) cupy arrays for a host (H, W, 3) SBS (eyes=2) or mono image."""
+        import numpy as np
+        cp = self.cp
+        if self._pinned_shape != rgb.shape:
+            n = rgb.shape[0] * rgb.shape[1] * 3
+            self._pinned_mem = cp.cuda.alloc_pinned_memory(n)
+            self._host = np.frombuffer(self._pinned_mem, np.uint8, n).reshape(rgb.shape)
+            self._dev_rgb = cp.empty(rgb.shape, dtype=cp.uint8)
+            self._pinned_shape = rgb.shape
+        np.copyto(self._host, rgb)
+        with self.stream:
+            self._dev_rgb.set(self._host, stream=self.stream)
+        return self._fill(self._dev_rgb, eyes)
 
 
 def make_gpu_uploader():
@@ -101,6 +138,8 @@ def make_gpu_uploader():
     try:
         uploader = GpuUploader()
         uploader.cp.cuda.runtime.getDeviceCount()
+        print(f"[Quest] camera frames: {'GPU (nvjpeg)' if uploader.gpu_decode else 'CPU (PIL)'} decode, "
+              "GPU upload in the decoder thread", flush=True)
         return uploader
     except Exception as exc:
         logger.warning("GPU upload in the decoder thread unavailable (%r): render-thread upload", exc)
@@ -116,7 +155,8 @@ class CameraDecoder:
     """Decodes the newest frame from a subscriber in a background thread."""
 
     def __init__(self, subscriber, upload=None):
-        """upload: optional GpuUploader; then get() returns cupy RGBA arrays made in this thread."""
+        """upload: optional GpuUploader; then get() returns cupy RGBA arrays made in this thread
+        (decoded on the GPU too when the uploader has nvjpeg; decode ms then include the RGBA fill)."""
         self._sub = subscriber
         self._upload = upload
         self._lock = threading.Lock()
@@ -135,14 +175,18 @@ class CameraDecoder:
             return False
         try:
             t0 = time.perf_counter()
-            rgb = decode_jpeg(f.jpeg)
-            t1 = time.perf_counter()
-            if self._upload is not None:
-                left, right = self._upload(rgb, f.eyes)
+            if self._upload is not None and getattr(self._upload, "gpu_decode", False):
+                left, right = self._upload.from_jpeg(f.jpeg, f.eyes)  # decode + RGBA on the GPU
+                t1 = t2 = time.perf_counter()
             else:
-                left, right = split_sbs(rgb, f.eyes)
-                left, right = to_rgba(left), to_rgba(right)
-            t2 = time.perf_counter()
+                rgb = decode_jpeg(f.jpeg)
+                t1 = time.perf_counter()
+                if self._upload is not None:
+                    left, right = self._upload(rgb, f.eyes)
+                else:
+                    left, right = split_sbs(rgb, f.eyes)
+                    left, right = to_rgba(left), to_rgba(right)
+                t2 = time.perf_counter()
         except Exception:
             logger.warning("failed to decode frame seq=%s", f.seq, exc_info=True)
             with self._lock:

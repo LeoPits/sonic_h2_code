@@ -121,3 +121,52 @@ def test_gpu_uploader_splits_adds_alpha_and_rotates():
     mono_l, mono_r = up(rgb, 1)  # new shape key: reallocates, both eyes the same image
     assert mono_l is mono_r and mono_l.shape == (4, 8, 4)
     np.testing.assert_array_equal(mono_l.get()[..., :3], rgb)
+
+
+def test_decoder_prefers_gpu_jpeg_decode():
+    class GpuDecodeUploader:
+        gpu_decode = True
+
+        def __init__(self):
+            self.jpegs = []
+
+        def from_jpeg(self, data, eyes):
+            self.jpegs.append((len(data), eyes))
+            return "GL", "GR"
+
+        def __call__(self, rgb, eyes):  # must not be used when gpu_decode is True
+            raise AssertionError("host path used")
+
+    up = GpuDecodeUploader()
+    jpeg = make_sbs_jpeg(40, 20)
+    dec = CameraDecoder(FakeSubscriber(FakeFrame(1, 1.0, jpeg)), upload=up)
+    assert dec.step() is True
+    assert up.jpegs == [(len(jpeg), 2)]
+    assert dec.get()[:2] == ("GL", "GR")
+    assert dec.take_stats()["decoded"] == 1
+
+
+def _nvimgcodec_ok():
+    if not _cuda_ok():
+        return False
+    try:
+        from nvidia import nvimgcodec  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+@pytest.mark.skipif(not _nvimgcodec_ok(), reason="needs nvidia-nvimgcodec and a CUDA device")
+def test_gpu_uploader_from_jpeg_matches_cpu_decode():
+    from interface.teleop.xr.camera_layer import decode_jpeg, split_sbs
+    up = GpuUploader(slots=2)
+    assert up.gpu_decode
+    jpeg = make_sbs_jpeg(64, 32)
+    left, right = up.from_jpeg(jpeg, 2)
+    ref_l, ref_r = split_sbs(decode_jpeg(jpeg), 2)
+    l, r = left.get(), right.get()
+    assert l.shape == (32, 32, 4) and (l[..., 3] == 255).all()
+    assert np.abs(l[..., :3].astype(int) - ref_l.astype(int)).max() <= 4  # nvjpeg vs libjpeg rounding
+    assert np.abs(r[..., :3].astype(int) - ref_r.astype(int)).max() <= 4
+    with pytest.raises(Exception):
+        up.from_jpeg(b"not a jpeg", 2)
