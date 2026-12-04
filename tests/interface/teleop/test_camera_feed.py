@@ -188,3 +188,22 @@ def test_from_parts_defaults_eyes_to_1_when_header_lacks_it():
     back = CameraFrame.from_parts(parts)
     assert back.eyes == 1
     assert back.jpeg == jpeg
+
+
+# Same bytes as h2_isaac_env tests/test_camera_wire.py (FIXTURE): the Isaac simulator defines the
+# format on its side (h2isaac/camera_wire.py) without importing this module, so this fixture is
+# the contract between the two repos. Change both together.
+ISAAC_WIRE_FIXTURE = [
+    b"cam",
+    b'{"seq": 7, "t_capture": 1733300000.25, "source": "isaac", "width": 8192, "height": 2048, '
+    b'"eyes": 2, "projection": "equirect", "bytes": 8, "orientation": [1.0, 0.0, 0.0, 0.0]}',
+    b"\xff\xd8JPEG\xff\xd9",
+]
+
+
+def test_isaac_wire_fixture():
+    frame = CameraFrame.from_parts(ISAAC_WIRE_FIXTURE)
+    assert (frame.seq, frame.source, frame.width, frame.height, frame.eyes, frame.projection) == \
+        (7, "isaac", 8192, 2048, 2, "equirect")
+    assert frame.orientation == (1.0, 0.0, 0.0, 0.0)
+    assert frame.to_parts() == ISAAC_WIRE_FIXTURE
