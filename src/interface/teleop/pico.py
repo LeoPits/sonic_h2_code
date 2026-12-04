@@ -1,26 +1,5 @@
-# Pico SMPL stream server for body tracking visualization
+# Pico/Quest teleop manager: reads the headset and streams commands to the bridge
 
-"""
-
-# Recommended Command Line Arguments:
-    # With VR3 PT visualization (by --vis_vr3pt) and optional SMPL body visualization (by --vis_smpl)
-    # If you want to enable waist tracking in the VR3 PT visualization, please add --waist_tracking
-    python -m interface.teleop.pico --manager \
-        --vis_vr3pt --vis_smpl \
-        --waist_tracking
-
-    # VR3 PT visualization only (without SMPL body) — lower latency
-    python -m interface.teleop.pico --manager --vis_vr3pt
-
-# DEBUG VR3 PT VISUALIZATION:
-    # A standalone test mode that captures one live frame and visualizes it.
-    python -m interface.teleop.pico --vr3pt_live
-
-# TIMING COMPARISON:
-    # The visualizer automatically reports timing every 5 seconds when running:
-    #   [Vis Timing] vr3pt: X.XXms | smpl: X.XXms | render: X.XXms | vr3pt_only: X.XXms | both(vr3pt+smpl): X.XXms
-
-"""
 
 from collections import defaultdict, deque
 from enum import Enum, IntEnum
@@ -52,7 +31,6 @@ from interface.teleop.manager_state_rate import ManagerStateRateLimiter
 from interface.teleop.smpl_arm_position_retarget import (
     retarget_smpl_arms_from_xrt_positions,
     smpl_joints_world_from_local,
-    xrt_joint_positions_in_pelvis_frame,
 )
 from interface.teleop.tracking_jump_filter import TrackingJumpFilter
 from interface.teleop.smpl_joint_frame_calibration import (
@@ -136,29 +114,10 @@ except ImportError:
     print("Warning: G1GripperInverseKinematicsSolver not available.")
     G1GripperInverseKinematicsSolver = None
 
-try:
-    from interface.teleop.visualization import VR3PtPoseVisualizer
-except ImportError:
-    print("Warning: VR3PtPoseVisualizer not available (pyvista may not be installed).")
-    VR3PtPoseVisualizer = None
-
-try:
-    from interface.teleop.visualization import (
-        get_g1_key_frame_poses as get_robot_key_frame_poses,
-    )
-except ImportError:
-    print("Warning: robot key-frame FK is unavailable (pyvista may not be installed).")
-    get_robot_key_frame_poses = None
+from interface.teleop.key_frames import get_g1_key_frame_poses as get_robot_key_frame_poses
 
 from interface.teleop.vr3pt_shaping import NeckShaper, ReachClamp, hand_scale_from_env
 from interface.teleop.wrist_pivot import WristPivot
-from interface.teleop.arm_ik import (
-    ArmIK,
-    SkeletonUpperBody,
-    arms_mode_from_env,
-    upper_from_feedback,
-    waist_mode_from_env,
-)
 
 
 class LocomotionMode(IntEnum):
@@ -411,129 +370,6 @@ def _process_3pt_pose(smpl_pose_np):
 # =============================================================================
 # VR 3-Point Pose Visualization Functions
 # =============================================================================
-
-
-def run_vr3pt_visualizer_test():
-    """
-    Standalone test for VR 3-point pose visualizer using PyVista.
-    Run this to verify the reference frames are displayed correctly.
-    """
-    if VR3PtPoseVisualizer is None:
-        raise ImportError("VR3PtPoseVisualizer not available. Install pyvista: pip install pyvista")
-
-    print("=" * 60)
-    print("VR 3-Point Pose Visualizer Test (PyVista)")
-    print("=" * 60)
-    print("\nExpected reference frames (all with RGB axes for XYZ):")
-    print("  1. WHITE ball at origin (0, 0, 0) - World frame")
-    print("  2. CYAN ball at (0, 0, 0.35) - Looking forward (identity)")
-    print("  3. MAGENTA ball at (0, 0.4, 0.25) - Looking left (yaw +90°)")
-    print("  4. YELLOW ball at (0.4, 0, 0.15) - Looking down (pitch +90°)")
-    print("\nClose the window to exit.")
-    print("=" * 60)
-
-    visualizer = VR3PtPoseVisualizer(axis_length=0.08, ball_radius=0.015, with_g1_robot=True)
-    visualizer.show_static()
-
-
-def run_vr3pt_live_visualizer():
-    """
-    Live visualizer for real VR 3-point pose data from Pico.
-    Captures one frame from Pico and displays it alongside reference frames.
-    """
-    if xrt is None:
-        raise ImportError(
-            "XRoboToolkit SDK not available. Install xrobotoolkit_sdk to use live visualizer."
-        )
-
-    if VR3PtPoseVisualizer is None:
-        raise ImportError("VR3PtPoseVisualizer not available. Install pyvista: pip install pyvista")
-
-    print("=" * 60)
-    print("VR 3-Point Pose Live Visualizer (PyVista)")
-    print("=" * 60)
-
-    # Initialize XRT
-    initialize_xr_source()
-    print("Waiting for body tracking data...")
-    while not xrt.is_body_data_available():
-        print("waiting for body data...")
-        time.sleep(1)
-
-    print("Body data available! Capturing VR 3-point pose...")
-
-    # Capture body poses and compute vr_3pt_pose
-    body_poses = xrt.get_body_joints_pose()
-    body_poses_np = np.array(body_poses)
-
-    # Process to get 3-point pose (L-Wrist, R-Wrist, Neck)
-    vr_3pt_pose = _process_3pt_pose(body_poses_np)
-
-    print(f"\nCaptured vr_3pt_pose shape: {vr_3pt_pose.shape}")
-    print(f"  L-Wrist: pos={vr_3pt_pose[0, :3]}, quat_wxyz={vr_3pt_pose[0, 3:]}")
-    print(f"  R-Wrist: pos={vr_3pt_pose[1, :3]}, quat_wxyz={vr_3pt_pose[1, 3:]}")
-    print(f"  Neck:    pos={vr_3pt_pose[2, :3]}, quat_wxyz={vr_3pt_pose[2, 3:]}")
-
-    print("\nDisplaying visualization...")
-    print("Close the window to exit.")
-    print("=" * 60)
-
-    visualizer = VR3PtPoseVisualizer(axis_length=0.08, ball_radius=0.015, with_g1_robot=True)
-    visualizer.show_with_vr_pose(vr_3pt_pose)
-
-
-def run_vr3pt_realtime_visualizer(update_hz: int = 10):
-    """
-    Real-time visualizer for VR 3-point pose data from Pico.
-    Continuously updates the visualization with live data.
-
-    Args:
-        update_hz: Update rate in Hz (default 10)
-    """
-    if xrt is None:
-        raise ImportError(
-            "XRoboToolkit SDK not available. Install xrobotoolkit_sdk to use realtime visualizer."
-        )
-
-    if VR3PtPoseVisualizer is None:
-        raise ImportError("VR3PtPoseVisualizer not available. Install pyvista: pip install pyvista")
-
-    print("=" * 60)
-    print("VR 3-Point Pose Real-time Visualizer (PyVista)")
-    print("=" * 60)
-
-    # Initialize XRT
-    initialize_xr_source()
-    print("Waiting for body tracking data...")
-    while not xrt.is_body_data_available():
-        print("waiting for body data...")
-        time.sleep(1)
-
-    print("Body data available! Starting real-time visualization...")
-    print(f"Update rate: {update_hz} Hz")
-    print("Close the window or press 'q' to exit.")
-    print("=" * 60)
-
-    # Use the VR3PtPoseVisualizer for real-time visualization with G1 robot
-    visualizer = VR3PtPoseVisualizer(axis_length=0.08, ball_radius=0.015, with_g1_robot=True)
-    visualizer.create_realtime_plotter(interactive=True)
-
-    try:
-        while visualizer.is_open:
-            # Get new data from Pico
-            body_poses = xrt.get_body_joints_pose()
-            body_poses_np = np.array(body_poses)
-            vr_3pt_pose = _process_3pt_pose(body_poses_np)
-
-            # Update visualization
-            visualizer.update_vr_poses(vr_3pt_pose)
-            visualizer.render()
-
-            time.sleep(1.0 / update_hz)
-    except KeyboardInterrupt:
-        print("\nInterrupted by user")
-    finally:
-        visualizer.close()
 
 
 def process_smpl_joints(body_pose, global_orient, transl):
@@ -1035,13 +871,8 @@ def _pose_stream_common(
     record_format: str,
     stop_event: threading.Event | None = None,
     log_prefix: str = "PoseLoop",
-    enable_vis_vr3pt: bool = False,
-    with_g1_robot: bool = True,
-    enable_waist_tracking: bool = False,
-    enable_smpl_vis: bool = False,
     smpl_wrist_source: str = "g1",
     smpl_arm_source: str = "rotation",
-    smpl_vis_source: str = "sent",
     smpl_joint_frame_calibration: str = "",
     vr3pt_robot_profile: str = "g1",
 ):
@@ -1055,12 +886,8 @@ def _pose_stream_common(
     reader = PicoReader(max_queue_size=buffer_size)
     reader.start()
 
-    # Create 3-point pose processor with visualization settings
+    # Create 3-point pose processor
     three_point = ThreePointPose(
-        enable_vis_vr3pt=enable_vis_vr3pt,
-        with_g1_robot=with_g1_robot,
-        enable_waist_tracking=enable_waist_tracking,
-        enable_smpl_vis=enable_smpl_vis,
         log_prefix=log_prefix,
         robot_profile=vr3pt_robot_profile,
     )
@@ -1077,7 +904,6 @@ def _pose_stream_common(
         log_prefix=log_prefix,
         smpl_wrist_source=smpl_wrist_source,
         smpl_arm_source=smpl_arm_source,
-        smpl_vis_source=smpl_vis_source,
         smpl_joint_frame_calibration=smpl_joint_frame_calibration,
     )
 
@@ -1102,23 +928,18 @@ class ThreePointPose:
     This includes:
     - Processing SMPL poses to extract 3-point VR pose (L-Wrist, R-Wrist, Neck)
     - Calibration logic to align VR poses with G1 robot
-    - Optional visualization of 3-point poses
 
     Calibration is done in two steps:
     1. Neck orientation: Captures initial neck orientation to align subsequent poses as upright
     2. Wrist positions: Aligns wrist positions to match G1 robot key frame positions
     """
 
-    # Kinematic chain constants for neck position (matches VR3PtPoseVisualizer)
+    # Kinematic chain constants for neck position
     TORSO_LINK_OFFSET_Z = 0.05  # meters from root to torso_link
     NECK_LINK_LENGTH = 0.35  # meters from torso_link to neck along neck's local Z
 
     def __init__(
         self,
-        enable_vis_vr3pt: bool = False,
-        with_g1_robot: bool = True,
-        enable_waist_tracking: bool = False,
-        enable_smpl_vis: bool = False,
         log_prefix: str = "ThreePointPose",
         robot_model=None,
         robot_profile: str = "g1",
@@ -1128,10 +949,6 @@ class ThreePointPose:
         Initialize 3-point pose processor.
 
         Args:
-            enable_vis_vr3pt: Whether to enable VR 3pt pose visualization (requires display)
-            with_g1_robot: Whether to include G1 robot in visualization
-            enable_waist_tracking: Whether to enable waist tracking in visualization
-            enable_smpl_vis: Whether to render SMPL body joints in the VR3pt visualizer
             log_prefix: Prefix for log messages
             robot_model: Optional pre-instantiated RobotModel. If None, will create one.
                         Used for FK-based calibration (no display required).
@@ -1148,9 +965,6 @@ class ThreePointPose:
         if calib_mode not in {"legacy", "heading"}:
             raise ValueError(f"Unsupported VR3PT_CALIB: {calib_mode}")
         self.calib_mode = calib_mode
-        self.with_g1_robot = with_g1_robot
-        self.enable_waist_tracking = enable_waist_tracking
-        self.enable_smpl_vis = enable_smpl_vis
         if robot_profile not in {"g1", "h2-native"}:
             raise ValueError(f"Unsupported VR3Point robot profile: {robot_profile}")
         self.robot_profile = robot_profile
@@ -1173,28 +987,6 @@ class ThreePointPose:
             print(
                 f"[{log_prefix}] {self.robot_profile} robot model loaded for FK calibration"
             )
-
-        # Optional visualization (requires display + PyVista)
-        self.vr3pt_visualizer = None
-        if enable_vis_vr3pt:
-            if VR3PtPoseVisualizer is None:
-                raise ImportError(
-                    "VR3PtPoseVisualizer could not be imported but --vis_vr3pt was requested. "
-                    "Ensure pyvista is installed: pip install pyvista"
-                )
-            self.vr3pt_visualizer = VR3PtPoseVisualizer(
-                axis_length=0.08,
-                ball_radius=0.015,
-                with_g1_robot=with_g1_robot,
-                robot_model=self._robot_model,
-                enable_waist_tracking=enable_waist_tracking,
-                enable_smpl_vis=enable_smpl_vis,
-            )
-            self.vr3pt_visualizer.create_realtime_plotter(interactive=True)
-            g1_str = " with G1 robot" if with_g1_robot else ""
-            waist_str = " + waist tracking" if enable_waist_tracking else ""
-            smpl_str = " + SMPL body" if enable_smpl_vis else ""
-            print(f"[{log_prefix}] VR 3pt pose visualization enabled{g1_str}{waist_str}{smpl_str}")
 
         # Calibration state — triggered explicitly by calibrate_now() or reset_with_measured_q()
         self._calibration_pending = False
@@ -1249,16 +1041,12 @@ class ThreePointPose:
     def process_smpl_pose(
         self,
         smpl_pose_np: np.ndarray,
-        smpl_joints_local: np.ndarray | None = None,
     ) -> np.ndarray:
         """
         Process SMPL pose to extract and calibrate 3-point VR pose.
 
         Args:
             smpl_pose_np: np.ndarray shape (24, 7) - 24 SMPL joints
-            smpl_joints_local: Optional np.ndarray shape (24, 3) - SMPL local joint
-                               positions for body visualization. If provided and SMPL
-                               visualization is enabled, the joint spheres are updated.
 
         Returns:
             vr_3pt_pose: np.ndarray shape (3, 7) - Calibrated 3-point pose
@@ -1268,7 +1056,7 @@ class ThreePointPose:
         vr_3pt_pose_raw = _process_3pt_pose(smpl_pose_np)
         self._pivot_sample = False
 
-        return self._process_vr_pose(vr_3pt_pose_raw, smpl_joints_local=smpl_joints_local)
+        return self._process_vr_pose(vr_3pt_pose_raw)
 
     def process_vr_pose(self, vr_3pt_pose_raw: np.ndarray) -> np.ndarray:
         """Calibrate a direct headset/controller three-point sample (no SMPL input)."""
@@ -1287,33 +1075,17 @@ class ThreePointPose:
             return vr_3pt_pose_raw
         return self.wrist_pivot.to_wrist(vr_3pt_pose_raw).astype(np.float32)
 
-    def _process_vr_pose(
-        self,
-        vr_3pt_pose_raw: np.ndarray,
-        *,
-        smpl_joints_local: np.ndarray | None = None,
-    ) -> np.ndarray:
+    def _process_vr_pose(self, vr_3pt_pose_raw: np.ndarray) -> np.ndarray:
         if self._calibration_pending:
             self._capture_calibration(vr_3pt_pose_raw)
 
         # Apply calibration to get the final pose
         vr_3pt_pose = self._apply_calibration(vr_3pt_pose_raw)
 
-        if self.vr3pt_visualizer is not None:
-            self.vr3pt_visualizer.update_from_vr_pose(vr_3pt_pose, waist_scale=1.0)
-            if smpl_joints_local is not None:
-                self.vr3pt_visualizer.update_smpl_joints(smpl_joints_local)
-            self.vr3pt_visualizer.render()
-
         return vr_3pt_pose
 
     def close(self) -> None:
-        """Close and cleanup visualizer resources."""
-        if self.vr3pt_visualizer is not None:
-            try:
-                self.vr3pt_visualizer.close()
-            except Exception as e:
-                print(f"[{self.log_prefix}] Warning: Error closing VR3pt visualizer: {e}")
+        """Nothing to release (kept for the callers' cleanup path)."""
 
     def calibrate_now(self, body_poses_np: np.ndarray) -> bool:
         """Calibrate using current SMPL frame against the robot reference pose.
@@ -1401,11 +1173,6 @@ class ThreePointPose:
             raise RuntimeError(
                 "Robot model is required for calibration but was not loaded. "
                 "Ensure the selected robot model and URDF are available."
-            )
-        if get_robot_key_frame_poses is None:
-            raise RuntimeError(
-                "Robot key-frame FK could not be imported. "
-                "Ensure interface.teleop.visualization is available."
             )
 
         # Convert deploy's 29D feedback contract to the selected model configuration.
@@ -1619,7 +1386,6 @@ class PoseStreamer:
         log_prefix: str = "PoseLoop",
         smpl_wrist_source: str = "g1",
         smpl_arm_source: str = "rotation",
-        smpl_vis_source: str = "sent",
         smpl_joint_frame_calibration: str = "",
     ):
         self.socket = socket
@@ -1637,9 +1403,6 @@ class PoseStreamer:
         if smpl_arm_source not in {"rotation", "xrt-position"}:
             raise ValueError(f"Unsupported SMPL arm source: {smpl_arm_source}")
         self.smpl_arm_source = smpl_arm_source
-        if smpl_vis_source not in {"sent", "xrt"}:
-            raise ValueError(f"Unsupported SMPL visualization source: {smpl_vis_source}")
-        self.smpl_vis_source = smpl_vis_source
         self.smpl_joint_frame_calibration = smpl_joint_frame_calibration
         self.joint_frame_quats_wxyz = (
             load_joint_frame_calibration(smpl_joint_frame_calibration)
@@ -1680,7 +1443,7 @@ class PoseStreamer:
         print(
             f"[{self.log_prefix}] Pico SMPL streaming enabled "
             f"(pose protocol v3, encoder mode 2, wrist={self.smpl_wrist_source}, "
-            f"arms={self.smpl_arm_source}, vis={self.smpl_vis_source}, "
+            f"arms={self.smpl_arm_source}, "
             f"joint_frames={self.smpl_joint_frame_calibration or 'original-y180'})"
         )
 
@@ -1822,17 +1585,7 @@ class PoseStreamer:
         else:
             joint_pos = h2_wrist_reference_from_smpl_pose(use_pose)
 
-        smpl_joints_for_vis = None
-        if self.three_point.enable_smpl_vis:
-            if self.smpl_vis_source == "xrt":
-                smpl_joints_for_vis = xrt_joint_positions_in_pelvis_frame(
-                    sample["body_poses_np"]
-                ).astype(np.float32)
-            else:
-                smpl_joints_for_vis = smpl_joints_local_np
-        vr_3pt_pose = self.three_point.process_smpl_pose(
-            sample["body_poses_np"], smpl_joints_local=smpl_joints_for_vis
-        )
+        vr_3pt_pose = self.three_point.process_smpl_pose(sample["body_poses_np"])
 
         self.frame_buffer["smpl_pose"].append(use_pose)
         self.frame_buffer["smpl_joints"].append(use_joints)
@@ -1925,17 +1678,12 @@ def run_pico(
     use_cuda: bool = False,
     record_dir: str = "",
     record_format: str = "npz",
-    enable_vis_vr3pt: bool = False,
-    with_g1_robot: bool = True,
-    enable_waist_tracking: bool = False,
-    enable_smpl_vis: bool = False,
     smpl_wrist_source: str = "g1",
     smpl_arm_source: str = "rotation",
-    smpl_vis_source: str = "sent",
     smpl_joint_frame_calibration: str = "",
     vr3pt_robot_profile: str = "g1",
 ):
-    """Run Pico body tracking with real-time visualization and ZMQ streaming."""
+    """Run Pico body tracking with ZMQ streaming."""
     if xrt is None:
         raise ImportError(
             "XRoboToolkit SDK not available. Install xrobotoolkit_sdk to run Pico streaming."
@@ -1967,13 +1715,8 @@ def run_pico(
             record_format=record_format,
             stop_event=None,
             log_prefix="Main",
-            enable_vis_vr3pt=enable_vis_vr3pt,
-            with_g1_robot=with_g1_robot,
-            enable_waist_tracking=enable_waist_tracking,
-            enable_smpl_vis=enable_smpl_vis,
             smpl_wrist_source=smpl_wrist_source,
             smpl_arm_source=smpl_arm_source,
-            smpl_vis_source=smpl_vis_source,
             smpl_joint_frame_calibration=smpl_joint_frame_calibration,
             vr3pt_robot_profile=vr3pt_robot_profile,
         )
@@ -2123,23 +1866,6 @@ class PlannerStreamer:
         self.exit_ramp_upper: np.ndarray | None = None
         self.exit_ramp_start = 0.0
         print(f"[PlannerLoop] VR_3PT exit ramp: {self.vr3pt_exit_ramp_s:.1f} s")
-        # $QUEST_ARMS=ik: in VR_3PT the arm joints come from IK (hand pose from the controllers,
-        # elbow swivel from the Meta skeleton) and go to the robot encoder over the planner legs.
-        self.arms_mode = arms_mode_from_env()
-        self.arm_ik = None
-        self.skeleton_upper = None
-        self.last_ik_time = None
-        self.last_ik_report = 0.0
-        if self.arms_mode == "ik":
-            if self.three_point.robot_profile != "g1":
-                raise ValueError("QUEST_ARMS=ik needs --vr3pt-robot-profile g1: the selector-3 "
-                                 "encoder reads G1 joint angles, so the IK solves the G1")
-            self.arm_ik = ArmIK("g1")
-            self.skeleton_upper = SkeletonUpperBody(waist_mode=waist_mode_from_env())
-            print(f"[PlannerLoop] VR_3PT arms: IK joint reference (selector 3), waist "
-                  f"{self.skeleton_upper.waist_mode}")
-        else:
-            print("[PlannerLoop] VR_3PT arms: 3 points (hybrid encoder, upstream)")
 
     def start_vr3pt_exit_ramp(self):
         """Hold the measured upper body, then blend it into the planner pose over the ramp."""
@@ -2197,11 +1923,6 @@ class PlannerStreamer:
                 f"using default {self.three_point.robot_profile} q as fallback"
             )
             self.three_point.reset_with_default_q()
-        if self.arm_ik is not None:
-            # Warm start at the measured arms: the targets equal their FK now, so no jump.
-            self.arm_ik.reset(upper_from_feedback(measured, "g1") if measured is not None else None)
-            self.skeleton_upper.reset()
-            self.last_ik_time = None
 
     def update_gait_mode(self, a_pressed, b_pressed, x_pressed, y_pressed) -> None:
         """A+B => next gait, X+Y => previous gait.
@@ -2234,27 +1955,6 @@ class PlannerStreamer:
                 print(f"[PlannerLoop] Mode -> {self.mode.value}: {self.mode.name}")
         self.prev_ab = ab_now
         self.prev_xy = xy_now
-
-    def _ik_arms(self, vr_3pt_position, vr_3pt_orientation, sample):
-        """QUEST_ARMS=ik: 17 waist + arm angles (UPPER order) and their velocity."""
-        now = time.monotonic()
-        dt = self.dt if self.last_ik_time is None else now - self.last_ik_time
-        self.last_ik_time = now
-        pos = np.asarray(vr_3pt_position, dtype=np.float64).reshape(3, 3)
-        quat = np.asarray(vr_3pt_orientation, dtype=np.float64).reshape(3, 4)
-        targets = {"left": (pos[0], quat[0]), "right": (pos[1], quat[1])}
-        body = sample.get("body_poses_np") if sample is not None else None
-        hints, waist = self.skeleton_upper.update(body, self.three_point.operator_frame_inv)
-        upper, velocity = self.arm_ik.solve(targets, dt, waist=waist, elbow_hints=hints)
-        if now - self.last_ik_report >= 0.5:
-            self.last_ik_report = now
-            res = self.arm_ik.residual
-            waist_deg = np.degrees(upper[:3])
-            print("[ArmIK] residual L %.1f cm %.0f deg, R %.1f cm %.0f deg | waist y/r/p %s deg"
-                  " | elbow hints %s" % (100 * res["left"][0], res["left"][1],
-                                         100 * res["right"][0], res["right"][1],
-                                         np.round(waist_deg, 1).tolist(), sorted(hints)))
-        return upper.astype(np.float32).tolist(), velocity.astype(np.float32).tolist()
 
     def run_once(self, stream_mode: StreamMode):
         """Execute one iteration of the planner control loop."""
@@ -2335,10 +2035,8 @@ class PlannerStreamer:
             vr_3pt_position = None
             vr_3pt_orientation = None
             vr_3pt_compliance = None
-            vr_sample = None
             if stream_mode == StreamMode.PLANNER_VR_3PT:
                 sample = self.reader.get_latest()
-                vr_sample = sample
                 if sample is not None:
                     if "vr_3pt_pose_raw" in sample:
                         vr_3pt_pose = self.three_point.process_vr_pose(
@@ -2419,21 +2117,6 @@ class PlannerStreamer:
                     self.last_height_report = now_report
 
             self.prev_stream_mode = stream_mode
-            upper_body_velocity = None
-            ik_target = None
-            if self.arm_ik is not None and vr_3pt_position is not None:
-                upper_body_position, upper_body_velocity = self._ik_arms(
-                    vr_3pt_position, vr_3pt_orientation, vr_sample)
-                upper_body_blend = 0.0
-                ik_target = (list(vr_3pt_position[0:3]) + list(vr_3pt_orientation[0:4])
-                             + list(vr_3pt_position[3:6]) + list(vr_3pt_orientation[4:8]))
-                # No 3 points: the bridge sends a g1 reference with these arms (selector 3).
-                vr_3pt_position = vr_3pt_orientation = None
-            elif self.arm_ik is not None and stream_mode == StreamMode.PLANNER_VR_3PT:
-                # No Quest sample this tick: hold the last IK arms, never the planner's.
-                upper_body_position = self.arm_ik.upper_angles().astype(np.float32).tolist()
-                upper_body_velocity = [0.0] * len(upper_body_position)
-                upper_body_blend = 0.0
             msg = build_planner_message(
                 mode_to_send.value,
                 movement,
@@ -2441,9 +2124,7 @@ class PlannerStreamer:
                 speed=speed,
                 height=height,
                 upper_body_position=upper_body_position,
-                upper_body_velocity=upper_body_velocity,
                 upper_body_blend=upper_body_blend,
-                ik_target=ik_target,
                 left_hand_position=left_hand_position,
                 right_hand_position=right_hand_position,
                 vr_3pt_position=vr_3pt_position,
@@ -2578,10 +2259,6 @@ def run_pico_manager(
     record_format: str = "npz",
     zmq_feedback_host: str = "localhost",
     zmq_feedback_port: int = 5559,
-    enable_vis_vr3pt: bool = False,
-    with_g1_robot: bool = True,
-    enable_waist_tracking: bool = False,
-    enable_smpl_vis: bool = False,
     smpl_wrist_source: str = "g1",
     planner_speed_scale: float = DEFAULT_PLANNER_SPEED_SCALE,
     planner_max_speed: float = DEFAULT_PLANNER_MAX_SPEED,
@@ -2591,7 +2268,6 @@ def run_pico_manager(
     offline_auto_vr3pt: bool = False,
     vr3pt_robot_profile: str = "g1",
     smpl_arm_source: str = "rotation",
-    smpl_vis_source: str = "sent",
     smpl_joint_frame_calibration: str = "",
     head_pitch_joystick: HeadPitchJoystick | None = None,
     disable_pose_mode: bool = False,
@@ -2632,10 +2308,6 @@ def run_pico_manager(
     reader.start()
 
     three_point = ThreePointPose(
-        enable_vis_vr3pt=enable_vis_vr3pt,
-        with_g1_robot=with_g1_robot,
-        enable_waist_tracking=enable_waist_tracking,
-        enable_smpl_vis=enable_smpl_vis,
         log_prefix="PoseLoop",
         robot_profile=vr3pt_robot_profile,
     )
@@ -2652,7 +2324,6 @@ def run_pico_manager(
         log_prefix="PoseLoop",
         smpl_wrist_source=smpl_wrist_source,
         smpl_arm_source=smpl_arm_source,
-        smpl_vis_source=smpl_vis_source,
         smpl_joint_frame_calibration=smpl_joint_frame_calibration,
     )
     planner_streamer = PlannerStreamer(
@@ -3120,47 +2791,6 @@ if __name__ == "__main__":
         help="ZMQ feedback port (default: 5559)",
     )
     parser.add_argument(
-        "--vr3pt_test",
-        action="store_true",
-        help="Run VR 3-point pose visualizer test (reference frames only)",
-    )
-    parser.add_argument(
-        "--vr3pt_live",
-        action="store_true",
-        help="Capture one frame of VR 3-point pose and visualize with reference frames",
-    )
-    parser.add_argument(
-        "--vr3pt_realtime",
-        action="store_true",
-        help="Run standalone real-time VR 3-point pose visualizer",
-    )
-    parser.add_argument(
-        "--vis_vr3pt",
-        action="store_true",
-        help="Enable inline VR 3-point pose visualization in pose streaming mode",
-    )
-    parser.add_argument(
-        "--vr3pt_hz",
-        type=int,
-        default=10,
-        help="Update rate for real-time VR visualization in Hz (default: 10)",
-    )
-    parser.add_argument(
-        "--no_g1",
-        action="store_true",
-        help="Disable G1 robot visualization in VR 3pt pose view (G1 is shown by default)",
-    )
-    parser.add_argument(
-        "--waist_tracking",
-        action="store_true",
-        help="Enable G1 robot waist to follow VR head orientation (disabled by default for performance)",
-    )
-    parser.add_argument(
-        "--vis_smpl",
-        action="store_true",
-        help="Enable SMPL body joint visualization (24 joint spheres) in the VR3pt viewer",
-    )
-    parser.add_argument(
         "--smpl_wrist_source",
         "--smpl-wrist-source",
         choices=("g1", "h2-kinematic"),
@@ -3178,12 +2808,6 @@ if __name__ == "__main__":
             "Mode-2 arm geometry source: quaternion FK or XRT shoulder/elbow/wrist "
             "position directions with fixed SMPL bone lengths"
         ),
-    )
-    parser.add_argument(
-        "--smpl-vis-source",
-        choices=("sent", "xrt"),
-        default="sent",
-        help="SMPL visualization skeleton: streamed encoder target or raw XRT joint positions",
     )
     parser.add_argument(
         "--smpl-joint-frame-calibration",
@@ -3269,8 +2893,6 @@ if __name__ == "__main__":
             speed=args.offline_vr_speed,
             loop=args.offline_vr_loop,
         )
-        if args.vis_smpl and xrt.is_offline_3pt:
-            parser.error("--vis-smpl is unavailable for a three-point offline VR recording")
         tracking_kind = "three-point" if xrt.is_offline_3pt else "full-body"
         print(
             f"[XR] Replaying {tracking_kind} recording: {args.offline_vr_file} "
@@ -3292,29 +2914,7 @@ if __name__ == "__main__":
         print("[XR] Isaac Capture / CloudXR source: open https://<this-PC-IP>:48322 "
               "in the headset browser and connect")
 
-    # Standalone VR3Pt test modes (exit after finishing)
-    if args.vr3pt_test:
-        print("Running VR 3-point pose visualizer test...")
-        run_vr3pt_visualizer_test()
-        print("VR 3-point pose visualizer test completed")
-        exit(0)
-
-    if args.vr3pt_live:
-        print("Running VR 3-point pose live capture...")
-        run_vr3pt_live_visualizer()
-        print("VR 3-point pose live visualizer completed")
-        exit(0)
-
-    if args.vr3pt_realtime:
-        print("Running VR 3-point pose real-time visualizer...")
-        run_vr3pt_realtime_visualizer(update_hz=args.vr3pt_hz)
-        print("VR 3-point pose real-time visualizer completed")
-        exit(0)
-
     # Main execution modes
-    # G1 robot visualization is enabled by default when vis_vr3pt is used
-    with_g1_robot = not args.no_g1
-
     if args.manager:
         run_pico_manager(
             port=args.port,
@@ -3326,13 +2926,8 @@ if __name__ == "__main__":
             record_format=args.record_format,
             zmq_feedback_host=args.zmq_feedback_host,
             zmq_feedback_port=args.zmq_feedback_port,
-            enable_vis_vr3pt=args.vis_vr3pt,
-            with_g1_robot=with_g1_robot,
-            enable_waist_tracking=args.waist_tracking,
-            enable_smpl_vis=args.vis_smpl,
             smpl_wrist_source=args.smpl_wrist_source,
             smpl_arm_source=args.smpl_arm_source,
-            smpl_vis_source=args.smpl_vis_source,
             smpl_joint_frame_calibration=args.smpl_joint_frame_calibration,
             planner_speed_scale=args.planner_speed_scale,
             planner_max_speed=args.planner_max_speed,
@@ -3354,13 +2949,8 @@ if __name__ == "__main__":
             use_cuda=args.cuda,
             record_dir=args.record_dir,
             record_format=args.record_format,
-            enable_vis_vr3pt=args.vis_vr3pt,
-            with_g1_robot=with_g1_robot,
-            enable_waist_tracking=args.waist_tracking,
-            enable_smpl_vis=args.vis_smpl,
             smpl_wrist_source=args.smpl_wrist_source,
             smpl_arm_source=args.smpl_arm_source,
-            smpl_vis_source=args.smpl_vis_source,
             smpl_joint_frame_calibration=args.smpl_joint_frame_calibration,
             vr3pt_robot_profile=args.vr3pt_robot_profile,
         )

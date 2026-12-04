@@ -23,31 +23,16 @@ def standing_g1():
     return g1_reference(np.tile(G1_DEFAULT, (10, 1)), np.zeros((10, 29)), np.tile([1, 0, 0, 0], (10, 1)))
 
 
-FRAME_DT = 0.1    # spacing of the 10 reference frames (protocol.py)
-UPPER_TAU = 0.1   # s, decay of the upper-body velocity over the future frames
-
-
-def held_upper_reference(lower, upper, blend=0.0, velocity=None):
+def held_upper_reference(lower, upper, blend=0.0):
     """Planner reference with the upper body held at `upper` (G1 order, UPPER joints).
 
     blend 0 holds `upper` (FROZEN mode); blend 1 is the planner's own upper body. Values in
     between ramp the arms from where VR_3PT left them to the planner pose instead of jumping.
-
-    velocity (17, rad/s; QUEST_ARMS=ik): the future frames continue the motion with a decaying
-    velocity, q_f = q + v tau (1 - e^(-t_f/tau)), dq_f = v e^(-t_f/tau), so positions and
-    velocities stay consistent and the extrapolation is at most v * tau.
     """
     a = float(np.clip(blend, 0.0, 1.0))
     q = np.array(lower["joint_pos"]); dq = np.array(lower["joint_vel"])
-    if velocity is None:
-        q[:, UPPER] = (1.0 - a) * np.asarray(upper) + a * q[:, UPPER]
-        dq[:, UPPER] *= a
-    else:
-        v = np.asarray(velocity, dtype=np.float64)
-        t = FRAME_DT * np.arange(len(q))[:, None]
-        decay = np.exp(-t / UPPER_TAU)
-        q[:, UPPER] = np.asarray(upper) + v * UPPER_TAU * (1.0 - decay)
-        dq[:, UPPER] = v * decay
+    q[:, UPPER] = (1.0 - a) * np.asarray(upper) + a * q[:, UPPER]
+    dq[:, UPPER] *= a
     return g1_reference(q, dq, lower["root_quat"])
 
 
@@ -167,12 +152,6 @@ def main():
                                                                 float(data.get("speed", [-1])[0]), float(data.get("height", [-1])[0])))
                         if "vr_position" in data:
                             body.send("vr", pose_reference(data, "vr", lower if lower_fresh else standing_g1()))
-                        elif "upper_body_velocity" in data:
-                            # QUEST_ARMS=ik: IK arms over the planner legs; like VR_3PT, a standing
-                            # G1 reference stands in for a stale planner.
-                            body.send("g1", held_upper_reference(lower if lower_fresh else standing_g1(),
-                                                                 data["upper_body_position"], 0.0,
-                                                                 data["upper_body_velocity"]))
                         elif lower_fresh:
                             reference = dict(lower)
                             if "upper_body_position" in data:

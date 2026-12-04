@@ -8,7 +8,7 @@ from scipy.spatial.transform import Rotation as sRot
 
 from interface.teleop.h2_vr3pt_kinematics import G1_FEEDBACK_DEFAULT_ANGLES
 from interface.teleop.pico import ThreePointPose
-from interface.teleop.visualization import G1_KEY_FRAME_OFFSETS
+from interface.teleop.key_frames import G1_KEY_FRAME_OFFSETS
 from interface.teleop.wrist_pivot import (
     PALM_OFFSETS,
     XRT_TO_ROBOT,

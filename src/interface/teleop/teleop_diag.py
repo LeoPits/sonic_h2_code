@@ -21,14 +21,6 @@ Listens to the runtime state (PUB :5559) and to the Quest manager packets (PUB :
   wj_l, wj_r  measured H2 wrist roll, pitch, yaw (deg). The H2 wrist pitch only reaches +-33 deg
              and yaw +-70 deg (G1: +-92 deg), so a hand bent further must be reached otherwise
 
-With QUEST_ARMS=ik (arms="ik", since 2026-11-24) the IK solves G1 angles in G1 space, so err
-and oerr stay comparable with plain VR_3PT (measured joints through the G1 FK):
-  tgt_l, tgt_r  hand targets given to the IK (G1 pelvis frame, m)
-  ikres_l, ikres_r  |target - G1 FK of the angles sent| (cm): what the IK could not reach
-  cmd_l, cmd_r  |G1 FK of the angles sent - measured G1 wrist| (cm): how well the policy follows
-  qerr_l, qerr_r  largest |sent - measured| over the 7 arm joints (deg, measured H2 joints read
-             as G1 angles, as the calibration does); qerr_w the same, waist
-
 It never sends anything. Run: scripts/run_h2_teleop_head_adjust.sh diag --out FILE
 `./start_simulation.sh analyze` reads the file (diag.log) next to quest.log.
 """
@@ -47,13 +39,12 @@ from scipy.spatial.transform import Rotation as sRot
 from interface.kinematics.g1 import instantiate_g1_robot_model
 from interface.kinematics.h2 import instantiate_h2_robot_model
 from interface.teleop.bridge import unpack
-from interface.teleop.arm_ik import ARM_NAMES, UPPER_NAMES, WAIST_NAMES
 from interface.teleop.h2_vr3pt_kinematics import (
     g1_feedback_from_runtime_state,
     h2_configuration_from_g1_compatible_feedback,
     h2_local_joints_from_g1_compatible_feedback,
 )
-from interface.teleop.visualization import get_g1_key_frame_poses
+from interface.teleop.key_frames import get_g1_key_frame_poses
 
 # The 12 leg joints are DDS 0..11 in the H2 native order (see g1_feedback_from_runtime_state).
 H2_DDS_LEGS = np.arange(12)
@@ -83,35 +74,9 @@ class Kinematics:
         wrist_joints = {side: np.degrees(local[idx]) for side, idx in H2_WRISTS.items()}
         g1_rot = {side: sRot.from_quat(g1[f"{name}_wrist"]["orientation_wxyz"], scalar_first=True)
                   for side, name in (("l", "left"), ("r", "right"))}
-        self.q_g1 = q_g1
         return ((g1["left_wrist"]["position"], g1["right_wrist"]["position"]),
                 (h2["left_wrist"]["position"], h2["right_wrist"]["position"]), feet,
                 g1_rot, wrist_joints)
-
-    def ik_rows(self, upper_sent, g1_wrists, g1_rot, ik_target):
-        """QUEST_ARMS=ik fields (G1 space); call after wrists_and_feet (uses the measured q)."""
-        sent = dict(zip(UPPER_NAMES, np.asarray(upper_sent, dtype=np.float64)))
-        q = self.q_g1.copy()
-        for name, value in sent.items():
-            q[self.g1.dof_index(name)] = value
-        cmd = get_g1_key_frame_poses(self.g1, q=q)
-        target = np.asarray(ik_target, dtype=np.float64).reshape(2, 7)
-        row = {"arms": "ik"}
-        for i, (side, name) in enumerate((("l", "left"), ("r", "right"))):
-            tgt, quat = target[i, :3], target[i, 3:]
-            cmd_pos = cmd[f"{name}_wrist"]["position"]
-            row[f"tgt_{side}"] = _r(tgt)
-            row[f"err_{side}"] = round(100 * float(np.linalg.norm(tgt - g1_wrists[i])), 1)
-            row[f"ikres_{side}"] = round(100 * float(np.linalg.norm(tgt - cmd_pos)), 1)
-            row[f"cmd_{side}"] = round(100 * float(np.linalg.norm(cmd_pos - g1_wrists[i])), 1)
-            err = (sRot.from_quat(quat, scalar_first=True).inv() * g1_rot[side]).as_rotvec(degrees=True)
-            row[f"oerr_{side}"] = round(float(np.linalg.norm(err)), 1)
-            row[f"oax_{side}"] = _r(err, digits=1)
-            arm = [abs(sent[n] - self.q_g1[self.g1.dof_index(n)]) for n in ARM_NAMES[name]]
-            row[f"qerr_{side}"] = round(float(np.degrees(max(arm))), 1)
-        waist = [abs(sent[n] - self.q_g1[self.g1.dof_index(n)]) for n in WAIST_NAMES]
-        row["qerr_w"] = round(float(np.degrees(max(waist))), 1)
-        return row
 
 
 def main(argv=None):
@@ -183,11 +148,7 @@ def main(argv=None):
                     if "facing" in packet:
                         fx, fy = (float(v) for v in np.asarray(packet["facing"]).reshape(-1)[:2])
                         row["facing_yaw"] = round(float(np.degrees(np.arctan2(fy, fx))), 1)
-                    if "ik_target" in packet and "upper_body_position" in packet:
-                        row["vr"] = 1
-                        row.update(kin.ik_rows(packet["upper_body_position"], (g1_l, g1_r), g1_rot,
-                                               packet["ik_target"]))
-                    elif "vr_position" in packet:
+                    if "vr_position" in packet:
                         tgt = packet["vr_position"].reshape(3, 3)
                         row.update(vr=1, tgt_l=_r(tgt[0]), tgt_r=_r(tgt[1]),
                                    err_l=round(100 * float(np.linalg.norm(tgt[0] - g1_l)), 1),

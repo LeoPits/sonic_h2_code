@@ -41,30 +41,3 @@ def test_planner_packet_carries_blend():
     _, plain = unpack(build_planner_message(1, [0, 0, 0], [1, 0, 0]))
     assert "upper_body_blend" not in plain
 
-
-def test_ik_arms_velocity_extrapolates_consistently():
-    """QUEST_ARMS=ik: frame 0 = the IK angles; later frames continue with a decaying velocity."""
-    from interface.teleop.bridge import FRAME_DT, UPPER_TAU
-    lower = _lower()
-    upper = np.linspace(-0.5, 0.5, len(UPPER))
-    velocity = np.linspace(-2.0, 2.0, len(UPPER))
-    ref = held_upper_reference(lower, upper, 0.0, velocity)
-    q, dq = np.asarray(ref["joint_pos"]), np.asarray(ref["joint_vel"])
-    assert np.allclose(q[0, UPPER], upper)
-    assert np.allclose(dq[0, UPPER], velocity)
-    # bounded: never further than v * tau from the current angles
-    assert np.all(np.abs(q[:, UPPER] - upper) <= np.abs(velocity) * UPPER_TAU + 1e-12)
-    # consistent: the position change between frames matches the mean velocity
-    mid = 0.5 * (dq[1:, UPPER] + dq[:-1, UPPER])
-    assert np.all(np.abs(np.diff(q[:, UPPER], axis=0) - mid * FRAME_DT) <= 0.03)
-    legs = np.setdiff1d(np.arange(29), UPPER)
-    assert np.allclose(q[:, legs], lower["joint_pos"][:, legs])
-    assert np.allclose(dq[:, legs], lower["joint_vel"][:, legs])
-
-
-def test_ik_arms_packet_has_velocity_and_no_vr_points():
-    message = build_planner_message(1, [0, 0, 0], [1, 0, 0], upper_body_position=[0.1] * 17,
-                                    upper_body_velocity=[0.2] * 17, upper_body_blend=0.0)
-    _, data = unpack(message)
-    assert data["upper_body_velocity"].shape == (17,)
-    assert "vr_position" not in data

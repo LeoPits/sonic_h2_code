@@ -30,7 +30,7 @@ from scipy.spatial.transform import Rotation as sRot
 # as pico._process_xrt_3pt_pose.
 XRT_TO_ROBOT = np.array([[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
 
-# Palm key point in the wrist_yaw_link frame (visualization.G1_KEY_FRAME_OFFSETS).
+# Palm key point in the wrist_yaw_link frame (key_frames.G1_KEY_FRAME_OFFSETS).
 PALM_OFFSETS = {
     "left": np.array([0.18, -0.025, 0.0]),
     "right": np.array([0.18, 0.025, 0.0]),

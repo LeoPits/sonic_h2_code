@@ -25,7 +25,7 @@ tools/
 | `src/interface/commands/` | Message schema, validation and Python command client |
 | `src/interface/motion_replay/` | G1/H2/SMPL motion loading, reference sampling and playback |
 | `src/interface/planner/` | Planner service, request client, TensorRT engine and trajectory processing |
-| `src/interface/teleop/` | PICO input, SMPL/VR adapter, calibration, tracking transport and visualization |
+| `src/interface/teleop/` | PICO input, SMPL/VR adapter, calibration and tracking transport |
 | `src/interface/peripherals/` | Head/hand command client and optional Inspire serial tools |
 | `src/interface/kinematics/` | G1/H2 kinematics used by teleoperation |
 | `src/interface/math/` | Pose and rotation mathematics |
