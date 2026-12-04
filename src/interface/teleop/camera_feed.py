@@ -98,11 +98,18 @@ class CameraFrame:
     # "rect": a normal camera image (shown on a quad); "equirect": a 360x180 panorama per eye
     # (Isaac omni-directional stereo, shown on a sphere around the operator)
     projection: str = "rect"
+    # Optional (w, x, y, z): rotation of the image frame (x forward = image centre, y left, z up)
+    # relative to the robot heading frame (pelvis yaw only, z up) at render time. Sent by Isaac for
+    # panoramas, so the headset can keep the sphere world-fixed while the robot head moves.
+    orientation: tuple[float, float, float, float] | None = None
 
     def header(self) -> dict[str, Any]:
-        return {"seq": self.seq, "t_capture": self.t_capture, "source": self.source,
-                "width": self.width, "height": self.height, "eyes": self.eyes,
-                "projection": self.projection, "bytes": len(self.jpeg)}
+        h = {"seq": self.seq, "t_capture": self.t_capture, "source": self.source,
+             "width": self.width, "height": self.height, "eyes": self.eyes,
+             "projection": self.projection, "bytes": len(self.jpeg)}
+        if self.orientation is not None:
+            h["orientation"] = [float(v) for v in self.orientation]
+        return h
 
     def to_parts(self) -> list[bytes]:
         return [TOPIC, json.dumps(self.header()).encode(), self.jpeg]
@@ -115,7 +122,9 @@ class CameraFrame:
         return cls(seq=int(h["seq"]), t_capture=float(h["t_capture"]), source=str(h["source"]),
                    jpeg=bytes(parts[2]), width=int(h.get("width", 0)),
                    height=int(h.get("height", 0)), eyes=int(h.get("eyes", 1)),
-                   projection=str(h.get("projection", "rect")))
+                   projection=str(h.get("projection", "rect")),
+                   orientation=(tuple(float(v) for v in h["orientation"])
+                                if h.get("orientation") is not None else None))
 
 
 @dataclass

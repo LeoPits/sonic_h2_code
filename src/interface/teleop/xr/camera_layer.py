@@ -2,12 +2,91 @@
 from __future__ import annotations
 
 import logging
+import math
+import os
 import threading
 import time
 
 logger = logging.getLogger(__name__)
 
 _IDENTITY_QUAT = (1.0, 0.0, 0.0, 0.0)
+
+# Robot / image frame (x forward = image centre, y left, z up) -> OpenXR stage space (x right, y up,
+# -z forward). Row i = OpenXR axis i in robot coordinates. A proper rotation (det +1).
+_ROBOT_TO_XR = ((0.0, -1.0, 0.0),
+                (0.0, 0.0, 1.0),
+                (-1.0, 0.0, 0.0))
+
+
+def _quat_to_matrix(q):
+    w, x, y, z = (float(v) for v in q)
+    n = math.sqrt(w * w + x * x + y * y + z * z) or 1.0
+    w, x, y, z = w / n, x / n, y / n, z / n
+    return ((1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)),
+            (2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)),
+            (2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)))
+
+
+def _matrix_to_quat(m):
+    """(w, x, y, z) of a rotation matrix, w >= 0 (Shepperd's method)."""
+    tr = m[0][0] + m[1][1] + m[2][2]
+    if tr > 0.0:
+        s = 2.0 * math.sqrt(tr + 1.0)
+        q = (0.25 * s, (m[2][1] - m[1][2]) / s, (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s)
+    elif m[0][0] > m[1][1] and m[0][0] > m[2][2]:
+        s = 2.0 * math.sqrt(1.0 + m[0][0] - m[1][1] - m[2][2])
+        q = ((m[2][1] - m[1][2]) / s, 0.25 * s, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s)
+    elif m[1][1] > m[2][2]:
+        s = 2.0 * math.sqrt(1.0 + m[1][1] - m[0][0] - m[2][2])
+        q = ((m[0][2] - m[2][0]) / s, (m[0][1] + m[1][0]) / s, 0.25 * s, (m[1][2] + m[2][1]) / s)
+    else:
+        s = 2.0 * math.sqrt(1.0 + m[2][2] - m[0][0] - m[1][1])
+        q = ((m[1][0] - m[0][1]) / s, (m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, 0.25 * s)
+    return tuple(-v for v in q) if q[0] < 0 else q
+
+
+def _matmul(a, b):
+    return tuple(tuple(sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)) for i in range(3))
+
+
+def _transpose(a):
+    return tuple(tuple(a[j][i] for j in range(3)) for i in range(3))
+
+
+def pano_layer_quat(orientation=None, heading_yaw_rad: float = 0.0):
+    """OpenXR orientation (w, x, y, z) of the EquirectLayer that keeps the panorama world-fixed.
+
+    orientation: the frame's image orientation relative to the robot heading frame (robot axes,
+    see CameraFrame.orientation); None = the image looks straight along the heading.
+    heading_yaw_rad: yaw about +y (OpenXR) of the operator's heading at VR_3PT calibration, i.e.
+    the stage direction that corresponds to the robot heading (0 = -z, positive = to the left).
+
+    The sphere is rotated by the camera's own rotation: when the robot head turns 30 deg left
+    following the headset, the image centre is drawn 30 deg to the left, where the operator looks,
+    instead of straight ahead (which showed the world turned twice as much). Torso sway and head
+    pitch cancel the same way; only the joystick turn (robot heading) still turns the world.
+    """
+    r = _quat_to_matrix(orientation if orientation is not None else _IDENTITY_QUAT)
+    r_xr = _matmul(_matmul(_ROBOT_TO_XR, r), _transpose(_ROBOT_TO_XR))
+    c, s = math.cos(heading_yaw_rad), math.sin(heading_yaw_rad)
+    yaw = ((c, 0.0, s), (0.0, 1.0, 0.0), (-s, 0.0, c))
+    return _matrix_to_quat(_matmul(yaw, r_xr))
+
+
+def pano_comp_from_env(value: str | None = None) -> bool:
+    """QUEST_PANO_COMP=0 turns the sphere compensation off (sphere fixed at -z, as before)."""
+    value = value if value is not None else os.environ.get("QUEST_PANO_COMP", "1")
+    return value.strip().lower() not in ("0", "off", "false", "no")
+
+
+def heading_yaw_from_head_xyzw(pose) -> float:
+    """Yaw about +y (OpenXR stage) of a headset pose [x, y, z, qx, qy, qz, qw]: 0 = facing -z."""
+    qx, qy, qz, qw = (float(v) for v in pose[3:7])
+    m = _quat_to_matrix((qw, qx, qy, qz))
+    fx, fz = -m[0][2], -m[2][2]  # forward = R @ (0, 0, -1)
+    if fx * fx + fz * fz < 1e-8:  # looking straight up/down: no heading
+        return 0.0
+    return math.atan2(-fx, -fz)
 
 
 def split_sbs(img, eyes: int):
@@ -198,7 +277,8 @@ class CameraDecoder:
                 self.stats["failed"] += 1
             return False
         with self._lock:
-            self._latest = (left, right, f.t_capture, f.seq, getattr(f, "projection", "rect"))
+            self._latest = (left, right, f.t_capture, f.seq, getattr(f, "projection", "rect"),
+                            getattr(f, "orientation", None))
             self._last_seq = f.seq
             self.stats["decoded"] += 1
             self.stats["decode_s"] += t1 - t0
@@ -237,7 +317,8 @@ class CameraDecoder:
             self._stop.wait(0.005)
 
     def get(self):
-        """Return (left_rgba, right_rgba, t_capture, seq, projection) or None if nothing decoded yet."""
+        """Return (left_rgba, right_rgba, t_capture, seq, projection, orientation) or None if nothing
+        decoded yet."""
         with self._lock:
             return self._latest
 
@@ -247,9 +328,11 @@ class CameraQuadLayer:
 
     The frame's projection picks the layer: "rect" (a normal camera) -> QuadLayer in front of the
     operator; "equirect" (a 360x180 panorama per eye, Isaac omni-directional stereo) -> EquirectLayer,
-    an infinite sphere around the operator whose centre (-z of the reference space, i.e. "forward"
-    at recenter) is the robot's forward. Looking around then needs no new frame: the compositor
-    shows the part of the sphere you look at, at display rate.
+    an infinite sphere around the operator. Looking around then needs no new frame: the compositor
+    shows the part of the sphere you look at, at display rate. The sphere is re-oriented with every
+    new frame by the camera rotation in the frame header and the calibration heading
+    (pano_layer_quat), so the robot's world stays still when the robot head follows the headset.
+    compensate=False (QUEST_PANO_COMP=0): sphere fixed with its centre at -z (the robot's forward).
 
     t_capture is the host wall-clock time stamped by the relay (camera_feed.py:92).
     If the relay and this layer run on different machines, the clocks can differ
@@ -271,6 +354,9 @@ class CameraQuadLayer:
         # status line every report_s (frames decoded/shown, age, ms): makes a black headset diagnosable
         log=None,
         report_s=5.0,
+        compensate=None,
+        # callable -> operator heading yaw (rad, OpenXR stage) captured at VR_3PT calibration
+        heading=None,
     ):
         self.session = session
         self.decoder = decoder
@@ -292,6 +378,10 @@ class CameraQuadLayer:
         self._stale_seq = None
         self._submit_s = 0.0
         self._ages = []
+        self.compensate = pano_comp_from_env() if compensate is None else bool(compensate)
+        self.heading = heading if heading is not None else (lambda: 0.0)
+        self._pano_quat = _IDENTITY_QUAT
+        self._pano_oriented = False  # last frame carried an orientation
 
     def _report(self, now):
         """Print the status line every report_s (render thread, cheap)."""
@@ -311,11 +401,33 @@ class CameraQuadLayer:
             f"{' failed ' + str(dec['failed']) if dec.get('failed') else ''} in {now - self._report_t:.0f} s | "
             f"age {age} ms | decode {per(dec.get('decode_s', 0.0), n_dec)} upload {per(dec.get('upload_s', 0.0), n_dec)} "
             f"submit {per(self._submit_s, self._shown)} ms | layer {layer}{' hidden' if self._hidden else ''}"
+            f"{self._pano_status()}"
         )
         self._report_t = now
         self._shown = self._stale = 0
         self._submit_s = 0.0
         self._ages = []
+
+    def _pano_status(self) -> str:
+        if not self._res or self._res[2] != "equirect":
+            return ""
+        if not self.compensate:
+            return " | sphere fixed"
+        w, x, y, z = self._pano_quat
+        # OpenXR: yaw about +y, pitch about +x (after yaw)
+        yaw = math.degrees(math.atan2(2 * (w * y + x * z), 1 - 2 * (x * x + y * y)))
+        pitch = math.degrees(math.asin(max(-1.0, min(1.0, 2 * (w * x - y * z)))))
+        src = "" if self._pano_oriented else " (no orientation in frames)"
+        return f" | sphere yaw {yaw:+.0f} pitch {pitch:+.0f} deg{src}"
+
+    def _pano_pose(self, orientation):
+        if not self.compensate:
+            return _IDENTITY_QUAT
+        try:
+            yaw = float(self.heading())
+        except Exception:
+            yaw = 0.0
+        return pano_layer_quat(orientation, yaw)
 
     def _make_layer(self, width, height, projection="rect"):
         from isaacteleop import viz
@@ -328,7 +440,7 @@ class CameraQuadLayer:
             config.format = viz.PixelFormat.kRGBA8
             config.stereo = True
             # infinite sphere centred on the operator, texture centre straight ahead (-z)
-            config.placement = viz.EquirectLayerPlacement(viz.Pose3D((0, 0, 0), _IDENTITY_QUAT), 0.0)
+            config.placement = viz.EquirectLayerPlacement(viz.Pose3D((0, 0, 0), self._pano_quat), 0.0)
             return self.session.add_equirect_layer(config)
         layer_config = viz.QuadLayerConfig()
         layer_config.name = "camera"
@@ -396,6 +508,7 @@ class CameraQuadLayer:
             return
         left, right, t_capture, seq = frame[:4]
         projection = frame[4] if len(frame) > 4 else "rect"
+        orientation = frame[5] if len(frame) > 5 else None
         if is_stale(t_capture, now, self.max_age_s):
             if seq != self._stale_seq:  # count each stale frame once, without touching _last_seq
                 self._stale += 1
@@ -403,6 +516,10 @@ class CameraQuadLayer:
             self._hide()
             return
         height, width = left.shape[:2]
+        new = seq != self._last_seq
+        if projection == "equirect" and new:
+            self._pano_quat = self._pano_pose(orientation)
+            self._pano_oriented = orientation is not None
         if self._layer is None or self._res != (width, height, projection):
             self._teardown_layer()
             self._layer = (self._make_layer(width, height, projection) if projection != "rect"
@@ -417,6 +534,11 @@ class CameraQuadLayer:
         if seq != self._last_seq:
             self._resolve_upload()
             t0 = time.perf_counter()
+            if projection == "equirect" and hasattr(self._layer, "set_placement"):
+                # with the new image: both take effect on the same compositor frame
+                from isaacteleop import viz
+                self._layer.set_placement(
+                    viz.EquirectLayerPlacement(viz.Pose3D((0, 0, 0), self._pano_quat), 0.0))
             self._layer.submit(self.upload(left), self.upload(right))
             self._submit_s += time.perf_counter() - t0
             self._shown += 1

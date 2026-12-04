@@ -2782,6 +2782,8 @@ def run_pico_manager(
                             three_point.calibrate_vr_now(sample["vr_3pt_pose_raw"])
                         else:
                             three_point.calibrate_now(sample["body_poses_np"])
+                        if hasattr(xrt, "mark_camera_heading"):  # Isaac XR: panorama sphere heading
+                            xrt.mark_camera_heading()
                     else:
                         print("[Manager] WARNING: No VR tracking data available for calibration")
 

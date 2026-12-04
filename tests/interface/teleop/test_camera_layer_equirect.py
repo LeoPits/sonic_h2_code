@@ -117,5 +117,5 @@ def test_decoder_keeps_the_frame_projection(monkeypatch):
     sub = NS(latest=lambda: NS(seq=5, jpeg=b"x", eyes=2, t_capture=1.0, projection="equirect"))
     dec = CameraDecoder(sub)
     assert dec.step()
-    left, right, t, seq, projection = dec.get()
-    assert (left.shape, seq, projection) == ((8, 8, 4), 5, "equirect")
+    left, right, t, seq, projection, orientation = dec.get()
+    assert (left.shape, seq, projection, orientation) == ((8, 8, 4), 5, "equirect", None)

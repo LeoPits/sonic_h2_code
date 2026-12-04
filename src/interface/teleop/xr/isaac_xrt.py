@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from pathlib import Path
+import math
 import threading
 import time
 from typing import Any, Callable
@@ -178,6 +179,8 @@ class IsaacTeleopClient:
         self._warned = False
         self.camera = camera
         self._camera_endpoint = camera_endpoint
+        # operator heading at VR_3PT calibration (yaw about +y, OpenXR stage): panorama alignment
+        self.camera_heading_yaw = 0.0
         self._camera_geom = dict(distance_m=camera_distance_m, size_m=camera_size_m,
                                  height_m=camera_height_m)
         self._viz_thread_factory = viz_thread_factory
@@ -221,7 +224,12 @@ class IsaacTeleopClient:
 
         if self._decoder is None:
             return []
-        return [CameraQuadLayer(session, self._decoder, **self._camera_geom)]
+        return [CameraQuadLayer(session, self._decoder, heading=lambda: self.camera_heading_yaw,
+                                **self._camera_geom)]
+
+    def set_camera_heading(self, yaw_rad: float) -> None:
+        """Stage yaw that matches the robot heading (from the headset at VR_3PT calibration)."""
+        self.camera_heading_yaw = float(yaw_rad)
 
     def _new_viz_thread(self, extensions: list[str]) -> Any:
         factory = self._viz_thread_factory
@@ -405,6 +413,20 @@ class IsaacXRoboToolkit:
             self._last_report = time.monotonic()
             state = "body OK" if body is not None else "no body tracking yet"
             print(f"[Quest] head={'OK' if head is not None else '--'} {state}", flush=True)
+
+    def mark_camera_heading(self) -> float | None:
+        """At VR_3PT calibration: the headset yaw now = the robot heading for the panorama sphere."""
+        from interface.teleop.xr.camera_layer import heading_yaw_from_head_xyzw
+
+        with self._lock:
+            head = None if self._head is None else self._head.copy()
+        if head is None or not hasattr(self._client, "set_camera_heading"):
+            return None
+        yaw = heading_yaw_from_head_xyzw(head)
+        self._client.set_camera_heading(yaw)
+        if getattr(self._client, "camera", "off") != "off":
+            print(f"[Quest] camera heading at calibration: {math.degrees(yaw):+.1f} deg", flush=True)
+        return yaw
 
     # --- availability / timing --------------------------------------------
     def is_body_data_available(self) -> bool:

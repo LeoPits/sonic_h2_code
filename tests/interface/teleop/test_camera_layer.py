@@ -91,9 +91,10 @@ def test_camera_decoder_decodes_sbs_jpeg():
     assert dec.step() is True
     assert dec.step() is False
     out = dec.get()
-    assert len(out) == 5
-    left, right, t_cap, seq, projection = out
+    assert len(out) == 6
+    left, right, t_cap, seq, projection, orientation = out
     assert projection == "rect"  # FakeFrame has no projection: a normal camera image
+    assert orientation is None
     assert left.shape == (20, 20, 4) and right.shape == (20, 20, 4)
     assert left[..., 0].mean() > 200
     assert right[..., 2].mean() > 200

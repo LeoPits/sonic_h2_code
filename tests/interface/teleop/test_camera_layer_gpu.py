@@ -43,7 +43,7 @@ def test_decoder_uses_upload_and_counts():
     dec = CameraDecoder(sub, upload=upload)
     assert dec.step() is True
     assert calls == [((20, 40, 3), 2)]  # the whole SBS image: the uploader splits it on the GPU
-    assert dec.get() == ("L", "R", 1.0, 1, "equirect")
+    assert dec.get() == ("L", "R", 1.0, 1, "equirect", None)
     sub.frame = FakeFrame(2, 2.0, b"not a jpeg")
     assert dec.step() is False
     stats = dec.take_stats()
