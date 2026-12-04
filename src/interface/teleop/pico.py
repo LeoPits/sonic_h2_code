@@ -958,7 +958,9 @@ class PicoReader:
             stamp_ns = xrt.get_time_stamp_ns()
             prev_stamp_ns = self._last_stamp_ns
             if prev_stamp_ns is not None and stamp_ns == prev_stamp_ns:
-                time.sleep(0.000001)
+                # 0.5 ms: tracking arrives every ~11-14 ms; a 1 us spin held the GIL against the
+                # camera decoder and the Televiz render thread in the same process
+                time.sleep(0.0005)
                 continue
             # Compute device-based dt/fps using timestamp deltas (ns -> s)
             device_dt = ((stamp_ns - prev_stamp_ns) * 1e-9) if prev_stamp_ns is not None else 0.0

@@ -206,11 +206,12 @@ class IsaacTeleopClient:
         if self._decoder is not None:
             return
         from interface.teleop.camera_feed import DEFAULT_RELAY_ENDPOINT, CameraSubscriber
-        from interface.teleop.xr.camera_layer import CameraDecoder
+        from interface.teleop.xr.camera_layer import CameraDecoder, make_gpu_uploader
 
         endpoint = self._camera_endpoint or DEFAULT_RELAY_ENDPOINT
         self._camera_sub = CameraSubscriber(endpoint).start()
-        self._decoder = CameraDecoder(self._camera_sub)
+        # GPU upload in the decoder thread, so the render thread only submits (None: old path)
+        self._decoder = CameraDecoder(self._camera_sub, upload=make_gpu_uploader())
         self._decoder.start()
         print(f"[Quest] Head camera in the headset: quad, relay {endpoint}", flush=True)
 

@@ -32,14 +32,79 @@ def to_rgba(rgb):
     return out
 
 
-# TODO Fase 4: torchvision.io.decode_jpeg su GPU
 def decode_jpeg(data):
-    """Decode JPEG bytes to an (H, W, 3) RGB array."""
+    """Decode JPEG bytes to an (H, W, 3) RGB array (CPU, libjpeg-turbo via Pillow)."""
     from io import BytesIO
     from PIL import Image
     import numpy as np
-    img = Image.open(BytesIO(data)).convert("RGB")
+    img = Image.open(BytesIO(data))
+    if img.mode != "RGB":  # camera JPEGs are already RGB: skip the extra full-image copy
+        img = img.convert("RGB")
     return np.asarray(img)
+
+
+class GpuUploader:
+    """Decoder-thread upload: RGB SBS (host) -> left/right RGBA cupy arrays, ready for layer.submit.
+
+    Before this, the render thread did cupy.asarray() of two host RGBA images on every new frame:
+    a synchronous pageable copy plus new device allocations (2 x 32 MB at 4096x2048 per eye), and
+    the headset fell from ~72 to ~30 fps. Here the copy goes through a reused pinned buffer on a
+    private stream, alpha is added on the GPU, and the output rotates over `slots` buffer pairs so
+    the decoder never writes the pair the layer is submitting (submit copies synchronously, and a
+    pair is reused only `slots` frames later). Call from one thread only.
+    """
+
+    def __init__(self, slots: int = 3):
+        import cupy as cp
+        self.cp = cp
+        self.stream = cp.cuda.Stream(non_blocking=True)
+        self.slots = slots
+        self._shape = None
+        self._slot = 0
+
+    def _allocate(self, shape, eyes):
+        import numpy as np
+        cp = self.cp
+        height, width, _ = shape
+        eye_w = width // eyes if eyes == 2 else width
+        self._pinned_mem = cp.cuda.alloc_pinned_memory(height * width * 3)
+        self._host = np.frombuffer(self._pinned_mem, np.uint8, height * width * 3).reshape(shape)
+        self._dev_rgb = cp.empty(shape, dtype=cp.uint8)
+        self._out = []
+        for _ in range(self.slots):
+            pair = [cp.full((height, eye_w, 4), 255, dtype=cp.uint8) for _ in range(eyes)]
+            self._out.append(pair)
+        self._shape = (shape, eyes)
+
+    def __call__(self, rgb, eyes: int):
+        """Return (left_rgba, right_rgba) cupy arrays for an (H, W, 3) SBS (eyes=2) or mono image."""
+        import numpy as np
+        if self._shape != (rgb.shape, eyes):
+            self._allocate(rgb.shape, eyes)
+        np.copyto(self._host, rgb)
+        pair = self._out[self._slot]
+        self._slot = (self._slot + 1) % self.slots
+        with self.stream:
+            self._dev_rgb.set(self._host, stream=self.stream)
+            if eyes == 2:
+                half = rgb.shape[1] // 2
+                pair[0][..., :3] = self._dev_rgb[:, :half]
+                pair[1][..., :3] = self._dev_rgb[:, half:]
+            else:
+                pair[0][..., :3] = self._dev_rgb
+        self.stream.synchronize()  # decoder thread: the layer gets finished arrays
+        return (pair[0], pair[1]) if eyes == 2 else (pair[0], pair[0])
+
+
+def make_gpu_uploader():
+    """GpuUploader, or None (with a log line) when cupy/CUDA is not usable: the layer then uploads."""
+    try:
+        uploader = GpuUploader()
+        uploader.cp.cuda.runtime.getDeviceCount()
+        return uploader
+    except Exception as exc:
+        logger.warning("GPU upload in the decoder thread unavailable (%r): render-thread upload", exc)
+        return None
 
 
 def is_stale(frame_time: float, now: float, max_age_s: float = 0.5) -> bool:
@@ -50,13 +115,16 @@ def is_stale(frame_time: float, now: float, max_age_s: float = 0.5) -> bool:
 class CameraDecoder:
     """Decodes the newest frame from a subscriber in a background thread."""
 
-    def __init__(self, subscriber):
+    def __init__(self, subscriber, upload=None):
+        """upload: optional GpuUploader; then get() returns cupy RGBA arrays made in this thread."""
         self._sub = subscriber
+        self._upload = upload
         self._lock = threading.Lock()
         self._latest = None
         self._last_seq = None
         self._stop = threading.Event()
         self._thread = None
+        self.stats = {"decoded": 0, "failed": 0, "decode_s": 0.0, "upload_s": 0.0}
 
     def step(self) -> bool:
         """Decode the latest frame; True if a new frame was stored."""
@@ -66,18 +134,35 @@ class CameraDecoder:
         if f.seq == self._last_seq:
             return False
         try:
+            t0 = time.perf_counter()
             rgb = decode_jpeg(f.jpeg)
-            left, right = split_sbs(rgb, f.eyes)
+            t1 = time.perf_counter()
+            if self._upload is not None:
+                left, right = self._upload(rgb, f.eyes)
+            else:
+                left, right = split_sbs(rgb, f.eyes)
+                left, right = to_rgba(left), to_rgba(right)
+            t2 = time.perf_counter()
         except Exception:
             logger.warning("failed to decode frame seq=%s", f.seq, exc_info=True)
             with self._lock:
                 self._last_seq = f.seq
+                self.stats["failed"] += 1
             return False
         with self._lock:
-            self._latest = (to_rgba(left), to_rgba(right), f.t_capture, f.seq,
-                            getattr(f, "projection", "rect"))
+            self._latest = (left, right, f.t_capture, f.seq, getattr(f, "projection", "rect"))
             self._last_seq = f.seq
+            self.stats["decoded"] += 1
+            self.stats["decode_s"] += t1 - t0
+            self.stats["upload_s"] += t2 - t1
         return True
+
+    def take_stats(self) -> dict:
+        """Counters since the previous call (then reset)."""
+        with self._lock:
+            out = dict(self.stats)
+            self.stats = {"decoded": 0, "failed": 0, "decode_s": 0.0, "upload_s": 0.0}
+        return out
 
     def start(self):
         """Start the background thread; no-op if it is already alive."""
@@ -135,6 +220,9 @@ class CameraQuadLayer:
         clock=time.time,
         # the reference-space origin is at eye level (Quest probe: head y ~ -0.1), not the floor
         height_m=0.0,
+        # status line every report_s (frames decoded/shown, age, ms): makes a black headset diagnosable
+        log=None,
+        report_s=5.0,
     ):
         self.session = session
         self.decoder = decoder
@@ -148,6 +236,38 @@ class CameraQuadLayer:
         self._res = None
         self._last_seq = None
         self._hidden = False
+        self._log = log if log is not None else (lambda msg: print(msg, flush=True))
+        self.report_s = report_s
+        self._report_t = None
+        self._shown = 0
+        self._stale = 0
+        self._stale_seq = None
+        self._submit_s = 0.0
+        self._ages = []
+
+    def _report(self, now):
+        """Print the status line every report_s (render thread, cheap)."""
+        if self._report_t is None:
+            self._report_t = now
+            return
+        if now - self._report_t < self.report_s:
+            return
+        dec = self.decoder.take_stats() if hasattr(self.decoder, "take_stats") else {}
+        n_dec = dec.get("decoded", 0)
+        ages = sorted(self._ages)
+        age = f"{ages[len(ages) // 2] * 1e3:.0f}" if ages else "-"
+        layer = f"{self._res[2]} {self._res[0]}x{self._res[1]}" if self._res else "none"
+        per = lambda total, n: f"{total / n * 1e3:.1f}" if n else "-"  # noqa: E731
+        self._log(
+            f"[Camera] decoded {n_dec} shown {self._shown} stale {self._stale}"
+            f"{' failed ' + str(dec['failed']) if dec.get('failed') else ''} in {now - self._report_t:.0f} s | "
+            f"age {age} ms | decode {per(dec.get('decode_s', 0.0), n_dec)} upload {per(dec.get('upload_s', 0.0), n_dec)} "
+            f"submit {per(self._submit_s, self._shown)} ms | layer {layer}{' hidden' if self._hidden else ''}"
+        )
+        self._report_t = now
+        self._shown = self._stale = 0
+        self._submit_s = 0.0
+        self._ages = []
 
     def _make_layer(self, width, height, projection="rect"):
         from isaacteleop import viz
@@ -223,11 +343,15 @@ class CameraQuadLayer:
         if now is None:
             now = self.clock()
         frame = self.decoder.get()
+        self._report(now)
         if frame is None:
             return
         left, right, t_capture, seq = frame[:4]
         projection = frame[4] if len(frame) > 4 else "rect"
         if is_stale(t_capture, now, self.max_age_s):
+            if seq != self._stale_seq:  # count each stale frame once, without touching _last_seq
+                self._stale += 1
+                self._stale_seq = seq
             self._hide()
             return
         height, width = left.shape[:2]
@@ -244,5 +368,9 @@ class CameraQuadLayer:
             self._hidden = False
         if seq != self._last_seq:
             self._resolve_upload()
+            t0 = time.perf_counter()
             self._layer.submit(self.upload(left), self.upload(right))
+            self._submit_s += time.perf_counter() - t0
+            self._shown += 1
+            self._ages.append(now - t_capture)
             self._last_seq = seq
