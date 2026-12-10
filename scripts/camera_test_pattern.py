@@ -1,7 +1,7 @@
 """Stereo test pattern on the camera relay port (5570), for --isaac-camera quad without a camera.
 
 Publishes side-by-side JPEG frames (eyes=2) in the camera_feed format, as the real relay and
-h2_isaac_env do. Left eye: blue with "LEFT", right eye: green with "RIGHT"; both have a grid
+isaac_robot_sim do. Left eye: blue with "LEFT", right eye: green with "RIGHT"; both have a grid
 (10 % steps, to judge size), a white bar sweeping left to right and the frame number.
 Ctrl+C stops: within 0.5 s the quad must disappear from the headset (stale frames are hidden).
 
